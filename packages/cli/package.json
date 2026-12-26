@@ -1,0 +1,18 @@
+{
+  "name": "@loopforge/cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CLI for the loopforge harness",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "harness-rsi": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "pnpm build && node --test tests/*.test.cjs"
+  },
+  "dependencies": {
+    "@loopforge/artifact-store": "workspace:*"
+  }
+}
