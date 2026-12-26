@@ -184,7 +184,29 @@ importers:
         specifier: workspace:*
         version: link:../artifact-store
 
+  packages/client-packs: {}
+
   packages/core: {}
+
+  packages/identity-manager: {}
+
+  packages/knowledge-engine:
+    dependencies:
+      '@loopforge/memory-engine':
+        specifier: workspace:*
+        version: link:../memory-engine
+
+  packages/mcp-server: {}
+
+  packages/memory-engine: {}
+
+  packages/mini-program-runner: {}
+
+  packages/orchestrator: {}
+
+  packages/project-adapters: {}
+
+  packages/resource-manager: {}
 
   packages/schemas:
     devDependencies:
@@ -194,6 +216,24 @@ importers:
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
+
+  packages/skill-engine:
+    dependencies:
+      '@loopforge/memory-engine':
+        specifier: workspace:*
+        version: link:../memory-engine
+
+  packages/tool-engine:
+    dependencies:
+      '@loopforge/memory-engine':
+        specifier: workspace:*
+        version: link:../memory-engine
+
+  packages/verifier: {}
+
+  packages/virtual-shell: {}
+
+  packages/web-runner: {}
 
 packages:
 

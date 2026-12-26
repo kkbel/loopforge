@@ -1,0 +1,9 @@
+{
+  "name": "@loopforge/release",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Install, upgrade, rollback and compatibility management for loopforge releases",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {"build":"tsc -p tsconfig.json","test":"pnpm build && node --test tests/*.test.cjs"}
+}

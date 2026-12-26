@@ -1,0 +1,3 @@
+const { MemoryEngine } = require("@loopforge/memory-engine");
+class ToolEngine extends MemoryEngine { register(input) { if (!input.name || typeof input.handler !== "function") throw new Error("INVALID_TOOL"); return this.record({ scope: input.scope || "project", key: input.name, content: { name: input.name, schema: input.schema || {}, handler: input.handler }, verified: input.verified === true }); } async invoke(name, args) { const item=this.query().find((x)=>x.content.name===name); if(!item) throw new Error("TOOL_NOT_FOUND"); return item.content.handler(args); } }
+module.exports = { ToolEngine };
