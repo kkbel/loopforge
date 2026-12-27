@@ -15,5 +15,8 @@ test("detect and init profile are deterministic", () => {
 });
 test("doctor reports missing profile", () => { const root = fixture(); assert.equal(a.doctor(root).ok, false); });
 test("build runs configured command", async () => {
-  const root = fixture(); const result = await a.build(root, { command: "cmd /c echo 123" }); assert.equal(result.ok, true); assert.match(result.stdout, /123/);
+  const root = fixture();
+  const result = await a.build(root, { command: "node --version" });
+  assert.equal(result.ok, true);
+  assert.equal(result.stdout.trim(), process.version);
 });

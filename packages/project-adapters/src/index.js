@@ -50,6 +50,13 @@ function targetStatus(root = process.cwd(), target = "h5") {
 }
 function build(root = process.cwd(), options = {}) {
   const d = detect(root); const command = options.command || `${d.packageManager} run build`; const [bin, ...args] = command.split(/\s+/); const timeoutMs = options.timeoutMs || 120000;
-  return new Promise((resolve, reject) => { const child = spawn(bin, args, { cwd: d.projectRoot, shell: process.platform === "win32", env: { ...process.env, ...(options.env || {}) } }); let stdout = "", stderr = "", settled = false; const timer = setTimeout(() => { if (!settled) { settled = true; child.kill(); reject(Object.assign(new Error(`Build timed out after ${timeoutMs}ms`), { code: ERROR_CODES.BUILD_TIMEOUT })); } }, timeoutMs); child.stdout?.on("data", x => { stdout += x; }); child.stderr?.on("data", x => { stderr += x; }); child.on("error", err => { if (settled) return; settled = true; clearTimeout(timer); reject(Object.assign(err, { code: ERROR_CODES.BUILD_FAILED })); }); child.on("close", code => { if (settled) return; settled = true; clearTimeout(timer); if (code !== 0) reject(Object.assign(new Error(`Build exited with code ${code}`), { code: ERROR_CODES.BUILD_FAILED, details: { stdout, stderr, exitCode: code } })); else resolve({ schemaVersion: VERSION, ok: true, command, exitCode: 0, stdout, stderr }); }); });
+  return new Promise((resolve, reject) => {
+    const opts = { cwd: d.projectRoot, env: { ...process.env, ...(options.env || {}) } };
+    // Windows package-manager shims are .cmd scripts. Run the trusted command
+    // as one shell string there, without rejoining parsed arguments.
+    const child = process.platform === "win32" && bin !== "node"
+      ? spawn(command, { ...opts, shell: true })
+      : spawn(bin, args, opts);
+    let stdout = "", stderr = "", settled = false; const timer = setTimeout(() => { if (!settled) { settled = true; child.kill(); reject(Object.assign(new Error(`Build timed out after ${timeoutMs}ms`), { code: ERROR_CODES.BUILD_TIMEOUT })); } }, timeoutMs); child.stdout?.on("data", x => { stdout += x; }); child.stderr?.on("data", x => { stderr += x; }); child.on("error", err => { if (settled) return; settled = true; clearTimeout(timer); reject(Object.assign(err, { code: ERROR_CODES.BUILD_FAILED })); }); child.on("close", code => { if (settled) return; settled = true; clearTimeout(timer); if (code !== 0) reject(Object.assign(new Error(`Build exited with code ${code}`), { code: ERROR_CODES.BUILD_FAILED, details: { stdout, stderr, exitCode: code } })); else resolve({ schemaVersion: VERSION, ok: true, command, exitCode: 0, stdout, stderr }); }); });
 }
 module.exports = { VERSION, ERROR_CODES, detect, initProfile, profilePath, doctor, targetStatus, build };
