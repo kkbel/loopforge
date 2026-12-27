@@ -72,7 +72,9 @@ async function transport(t,timeoutMs=1000) {
     await handle(req,res);
     return res;
   }
-  const create=options=>createTestChrome({executable,privateRoot,origin,timeoutMs,...options});
+  // Exercise the system alias even on macOS hosts where TMPDIR was canonical.
+  const temporary=process.platform==='darwin' ? privateRoot.replace(/^\/private(?=\/(?:var|tmp)\/)/,'') : privateRoot;
+  const create=options=>createTestChrome({executable,privateRoot:temporary,origin,timeoutMs,...options});
   async function start(runtime) {
     const spawned = new Promise(resolve=>{notify=resolve;});
     const started = runtime.start();
@@ -154,6 +156,18 @@ test('Chrome refuses to create a profile or extension anywhere inside a Git chec
     await assert.rejects(fixture.create({privateRoot}),{code:'ENV_SAFETY_BLOCKED'});
     assert.deepEqual(await fs.readdir(privateRoot),[]);
   }
+  assert.equal(fixture.children.length,0);
+});
+
+test('Chrome rejects operator links at the root or an ancestor and rejects parent traversal',async t=>{
+  const fixture=await transport(t);
+  const alias=path.join(fixture.privateRoot,'alias');
+  await fs.mkdir(path.join(fixture.existing,'nested'));
+  await fs.symlink(fixture.existing,alias,'junction');
+  for (const privateRoot of [alias,path.join(alias,'nested'),fixture.existing+path.sep+'..']) {
+    await assert.rejects(fixture.create({privateRoot}),{code:'ENV_SAFETY_BLOCKED'});
+  }
+  assert.deepEqual(await fs.readdir(path.join(fixture.existing,'nested')),[]);
   assert.equal(fixture.children.length,0);
 });
 

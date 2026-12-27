@@ -10,7 +10,7 @@ const {ResourceManager} = require('@loopforge/resource-manager');
 const {createManifest,sha256,verifyVerdict} = require('@loopforge/verifier');
 
 async function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(),'lf-flow-'));
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'lf-flow-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const repoRoot = path.join(root,'repo');
   const stateRoot = path.join(root,'state');

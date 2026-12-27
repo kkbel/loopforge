@@ -152,6 +152,29 @@ test('storage is opt-in, single origin, scoped and limited to 24 hours even with
     {code:'AUTH_STORAGE_KEY_INVALID'});
 });
 
+test('the system temporary path and its canonical path share one session',async t=>{
+  const stateRoot = await temp(t);
+  const provider = baseProvider();
+  const first = await new SessionManager({stateRoot,provider}).ensure(scope);
+  const canonical = await fs.realpath(stateRoot);
+  provider.login = assert.fail;
+  const second = await new SessionManager({stateRoot:canonical,provider}).ensure(scope);
+  assert.equal(second.reused,true);
+  assert.deepEqual(await fs.readdir(path.join(canonical,'identities')),[first.namespace]);
+});
+
+test('a link in or below the temporary directory cannot redirect session writes',async t=>{
+  const root = await temp(t);
+  const target = await temp(t);
+  const link = path.join(root,'identities');
+  await fs.symlink(target,link,process.platform === 'win32' ? 'junction' : 'dir');
+  for (const stateRoot of [root,path.join(link,'nested')]) {
+    await assert.rejects(new SessionManager({stateRoot,provider:baseProvider()}).ensure(scope),
+      {code:'AUTH_STATE_INVALID'});
+    assert.deepEqual(await fs.readdir(target),[]);
+  }
+});
+
 test('never creates a session directory under a Git checkout',async t=>{
   const repo = await temp(t);
   await fs.writeFile(path.join(repo,'.git'),'gitdir: fixture');

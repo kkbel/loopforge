@@ -12,7 +12,7 @@ const { pathToFileURL } = require("node:url");
 const read = file => JSON.parse(fs.readFileSync(file,"utf8"));
 const sha = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 const { baseline, candidate } = read(join(__dirname,"inputs.json"));
-const root = fs.mkdtempSync(join(tmpdir(),"loopforge-test-"));
+const root = fs.mkdtempSync(join(fs.realpathSync(tmpdir()),"loopforge-test-"));
 const tool = join(root,"tool");
 const installed = join(tool,"node_modules","loopforge");
 const bin = name => join(tool,"node_modules",".bin",name);

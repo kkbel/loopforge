@@ -9,7 +9,7 @@ const { ArtifactStore } = require("../../artifact-store/src/index.js");
 const { Verifier, createManifest, sha256, verifyManifest, verifyVerdict } = require("../dist/index.js");
 
 async function fixture(t, overrides = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "loopforge-oracle-"));
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "loopforge-oracle-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const trustRoot = path.join(root, "operator");
   const artifactRoot = path.join(root, "evidence");
@@ -131,7 +131,7 @@ test("policy cannot come from a writable project, the store, or an unpinned repl
 });
 
 test("baseline commit file digests are checked before the evaluator runs", async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "loopforge-baseline-"));
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "loopforge-baseline-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q", root]);
   const file = path.join(root, "baseline.txt");

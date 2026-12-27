@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:net";
-import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -9,7 +9,7 @@ import { gitWorktreeIdentity, ResourceManager } from "../src/index.js";
 
 const identity = {repoId:"repo",worktreeId:"tree",workerId:"agent",runId:"run"};
 async function setup(t: TestContext) {
-  const parent = await mkdtemp(join(tmpdir(),"lf-physical-"));
+  const parent = await mkdtemp(join(await realpath(tmpdir()),"lf-physical-"));
   t.after(()=>rm(parent,{recursive:true}));
   return {stateRoot:join(parent,"state"),physical:true};
 }

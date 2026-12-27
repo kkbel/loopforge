@@ -176,8 +176,20 @@ function requireLive(ok, code = livePolicyError) {
   if (!ok) throw Object.assign(new Error(code), { code });
 }
 
+// Use a single spelling for overlap checks, reads and the exclusive manifest
+// write. Only expand the two macOS system prefixes, never operator symlinks
+// further down a path. Those must still fail checkedPath.
+function livePath(file) {
+  if (process.platform !== "darwin" || typeof file !== "string" || !path.isAbsolute(file) ||
+      file.split(/[\\/]/).includes("..")) return file;
+  const resolved = path.resolve(file);
+  const prefix = /^\/(?:var|tmp)(?=\/)/.exec(resolved)?.[0];
+  return prefix && fs.realpathSync.native(prefix) === "/private" + prefix ? "/private" + resolved : file;
+}
+
 function checkedPath(file, directory = false) {
-  requireLive(typeof file === "string" && path.isAbsolute(file), "VERIFIER_UNSAFE_PATH");
+  requireLive(typeof file === "string" && path.isAbsolute(file) && !file.split(/[\\/]/).includes(".."),
+    "VERIFIER_UNSAFE_PATH");
   const resolved = path.resolve(file);
   const stat = fs.lstatSync(resolved);
   requireLive(path.relative(resolved, fs.realpathSync.native(resolved)) === "" &&
@@ -287,8 +299,9 @@ class LivePolicyVerifier {
    */
   constructor({ trustRoot, artifactRoot, repoRoot = process.cwd(), stateRoot, productId,
     livePolicy, livePolicySha, manifestSha, publicKey } = {}) {
-    this.#options = Object.freeze({ trustRoot, artifactRoot, repoRoot, stateRoot, productId,
-      livePolicy, livePolicySha, manifestSha, publicKey });
+    this.#options = Object.freeze({ trustRoot:livePath(trustRoot), artifactRoot:livePath(artifactRoot),
+      repoRoot:livePath(repoRoot), stateRoot:livePath(stateRoot), productId,
+      livePolicy:livePath(livePolicy), livePolicySha, manifestSha, publicKey });
   }
 
   // Call before dispatching an operator runner. Recheck the pinned bytes in

@@ -8,16 +8,26 @@ const {extensionWorker}=require('./worker');
 
 const fail=code=>Object.assign(new Error(code),{code});
 async function checkDirectory(dir) {
-  if (path.relative(dir,await fs.realpath(dir)) || !(await fs.lstat(dir)).isDirectory()) {
+  if (dir.split(/[\\/]/).includes('..')) throw fail('ENV_SAFETY_BLOCKED');
+  let resolved=path.resolve(dir);
+  // macOS exposes temporary directories through /var and /tmp. Only the
+  // system prefix may differ; every component beneath it must be unchanged.
+  if (process.platform==='darwin') {
+    const prefix=/^\/(?:var|tmp)(?=\/)/.exec(resolved)?.[0];
+    if (prefix && await fs.realpath(prefix)==='/private'+prefix) resolved='/private'+resolved;
+  }
+  const real=await fs.realpath(resolved);
+  if (path.relative(resolved,real) || !(await fs.lstat(resolved)).isDirectory()) {
     throw fail('ENV_SAFETY_BLOCKED');
   }
+  return real;
 }
 async function privateDirectory(root) {
-  await checkDirectory(root);
-  for (let dir=path.resolve(root);;dir=path.dirname(dir)) {
+  const canonical=await checkDirectory(root);
+  for (let dir=canonical;;dir=path.dirname(dir)) {
     try { await fs.lstat(path.join(dir,'.git')); throw fail('ENV_SAFETY_BLOCKED'); }
     catch(error) { if (error.code!=='ENOENT') throw error; }
-    if (dir===path.dirname(dir)) return fs.realpath(root);
+    if (dir===path.dirname(dir)) return canonical;
   }
 }
 function limit(promise,ms,code) {

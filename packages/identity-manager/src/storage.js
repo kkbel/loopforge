@@ -85,6 +85,12 @@ async function stat(file) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 async function prepare(root) {
+  // Darwin's default temporary directory is normally under /var/folders.
+  // Expand only the verified OS alias, never a caller-controlled descendant.
+  if (process.platform === 'darwin') {
+    const alias = /^\/(?:var|tmp)(?=\/)/.exec(root)?.[0];
+    if (alias && await fs.realpath(alias) === `/private${alias}`) root = `/private${root}`;
+  }
   // Check every existing ancestor before any write. Reject Git checkouts,
   // symlinked directories and junctions even when the leaf does not exist.
   for (let dir = root; ; dir = path.dirname(dir)) {
@@ -94,10 +100,11 @@ async function prepare(root) {
   }
   await fs.mkdir(root,{recursive:true,mode:0o700});
   requireState(path.relative(await fs.realpath(root),root) === '');
+  return root;
 }
 async function locked(root, namespace, fn) {
   try {
-    await prepare(root);
+    root = await prepare(root);
     requireState(/^[0-9a-f]{64}$/.test(namespace));
     const file = path.join(root,namespace);
     const lock = `${file}.lock`;

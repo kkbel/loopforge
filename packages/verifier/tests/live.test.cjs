@@ -53,9 +53,14 @@ test("live policy fills only digests, supports identical restart, then replays w
   assert.deepEqual(frozen,createManifest({...f.policy,...f.input}));
   assert.equal(first.manifestSha,frozen.manifestSha);
   assert.deepEqual(JSON.parse(fs.readFileSync(f.options.livePolicy)),f.policy);
-  const restarted=new LivePolicyVerifier(f.options);
+  // Mix canonical and macOS system-prefixed paths in the same request.
+  const temporary=file=>process.platform==="darwin" ? file.replace(/^\/private(?=\/(?:var|tmp)\/)/,"") : file;
+  const restarted=new LivePolicyVerifier({...f.options,trustRoot:temporary(f.options.trustRoot),
+    artifactRoot:temporary(f.options.artifactRoot),livePolicy:temporary(f.options.livePolicy)});
   assert.equal(restarted.validatePolicy(),pin);
   assert.deepEqual(restarted.run({...f.input,artifactDigests:[...f.input.artifactDigests].reverse()}),first);
+  const overlap=new LivePolicyVerifier({...f.options,stateRoot:temporary(f.options.trustRoot)});
+  assert.equal(overlap.run(f.input).errorCode,"VERIFIER_TRUST_OVERLAP");
   const replay=new Verifier({...f.options,manifestSha:frozen.manifestSha}).run(f.input);
   assert.ok(verifyVerdict(replay,f.options.publicKey));
   assert.deepEqual(replay.artifactDigests,first.artifactDigests);
@@ -143,6 +148,10 @@ test("policy, signer, manifest and artifact paths reject overlaps and aliases",a
   const alias=path.join(f.root,"alias");
   fs.symlinkSync(f.options.trustRoot,alias,"junction");
   fail({trustRoot:alias},"VERIFIER_UNSAFE_PATH");
+  const parentAlias=path.join(f.root,"state-alias");
+  fs.symlinkSync(f.options.stateRoot,parentAlias,"junction");
+  fail({artifactRoot:path.join(parentAlias,"artifacts")},"VERIFIER_UNSAFE_PATH");
+  fail({livePolicy:[f.options.repoRoot,"..","policy.json"].join(path.sep)},"VERIFIER_UNSAFE_PATH");
   const link=path.join(f.root,"link.json");
   for (const original of [f.options.livePolicy,path.join(f.options.trustRoot,"signer.pem"),
     f.store.objectPath(f.input.artifactDigests[0])]) {

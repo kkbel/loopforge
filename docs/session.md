@@ -21,8 +21,11 @@ exports.ensureSession = async ({repoId, productId, worktreeId, workerId, signal}
 };
 ```
 
-`stateRoot` must be an absolute private directory outside Git. Existing
-symlinks, junctions and Git checkout ancestors are rejected. Only
+`stateRoot` must be an absolute private directory outside Git. On macOS the
+manager expands `/var` and `/tmp` only when they resolve to `/private/var`
+and `/private/tmp` respectively. It checks all ancestors and uses that same
+path for locks and session files. Other symlinks, junctions and Git checkout
+ancestors are rejected. Only
 `isolated-test` and `local-test` environments are accepted. When specified,
 `origin` is the exact loopback HTTP(S) origin including the port, without a
 trailing slash. Use a stable origin for a reusable encrypted session.
