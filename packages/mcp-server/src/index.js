@@ -1,8 +1,8 @@
 const { randomUUID } = require('node:crypto');
 const { createInterface } = require('node:readline');
 const VERSION = '0.2';
-const ERROR_CODES = Object.freeze(Object.fromEntries(['TOOL_NOT_FOUND','INVALID_INPUT','TOOL_TIMEOUT','TOOL_CANCELLED','IDEMPOTENCY_CONFLICT','HANDLER_MISSING'].map(key => [key,key])));
-const TOOL_NAMES = ['harness_init','harness_detect','harness_doctor','harness_bootstrap','harness_ensure_h5_session','harness_build_surface','harness_run_scenario','harness_resume_run','harness_collect_evidence','harness_classify_failure','harness_finalize','harness_worktree_status','harness_gc_plan','harness_gc_apply','harness_evolution_status'];
+const ERROR_CODES = Object.freeze(Object.fromEntries(['TOOL_NOT_FOUND','INVALID_INPUT','TOOL_TIMEOUT','TOOL_CANCELLED','IDEMPOTENCY_CONFLICT','HANDLER_MISSING','ARTIFACT_BUDGET_EXCEEDED'].map(key => [key,key])));
+const TOOL_NAMES = ['harness_init','harness_detect','harness_doctor','harness_bootstrap','harness_ensure_h5_session','harness_build_surface','harness_run_scenario','harness_resume_run','harness_collect_evidence','harness_read_artifact','harness_classify_failure','harness_finalize','harness_worktree_status','harness_gc_plan','harness_gc_apply','harness_evolution_status'];
 const fields = ['schemaVersion','correlationId','idempotencyKey','runId','taskId','worktreeId','candidateId','scenario','errorCode'];
 const properties = Object.fromEntries(fields.map(key => [key,{type:'string',minLength:1}]));
 properties.ownedOnly = {type:'boolean'};
@@ -23,6 +23,17 @@ function canonical(x) {
   if (Array.isArray(x)) return x.map(canonical);
   if (x && typeof x === 'object') return Object.fromEntries(Object.keys(x).sort().map(k => [k,canonical(x[k])]));
   return x;
+}
+function compactResult(result, maxBytes = 4096) {
+  const serialized = JSON.stringify(result);
+  if (Buffer.byteLength(serialized, 'utf8') <= maxBytes) return result;
+  const pointer = result?.artifactPath || result?.path || result?.artifact?.path || result?.pointer;
+  const errors = Array.isArray(result?.errors) ? result.errors.slice(0, 3) : undefined;
+  const assertions = Array.isArray(result?.assertions) ? result.assertions.slice(0, 3).map(({path, expected, actual, passed}) => ({path, expected, actual, passed})) : undefined;
+  const summary = { status: result?.status, ok: result?.ok, errorCode: result?.errorCode, errors, assertions };
+  const envelope = { schemaVersion:VERSION, truncated:true, errorCode:'ARTIFACT_BUDGET_EXCEEDED', summary, ...(pointer ? {artifactPath:pointer} : {}) };
+  if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') > maxBytes) return {schemaVersion:VERSION,truncated:true,errorCode:'ARTIFACT_BUDGET_EXCEEDED',summary:{status:result?.status,ok:result?.ok,errorCode:result?.errorCode},...(pointer ? {artifactPath:pointer} : {})};
+  return envelope;
 }
 async function invokeTool(registry, name, input = {}, options = {}) {
   const entry = registry.get(name);
@@ -54,7 +65,8 @@ async function invokeTool(registry, name, input = {}, options = {}) {
     cache.set(key,request);
   }
   const result = await request.promise;
-  return {schemaVersion:VERSION,correlationId:input.correlationId || options.correlationId || request.correlationId,idempotencyKey,tool:name,result};
+  const budget = Number(options.maxResponseBytes ?? 4096);
+  return {schemaVersion:VERSION,correlationId:input.correlationId || options.correlationId || request.correlationId,idempotencyKey,tool:name,result:compactResult(result, Number.isSafeInteger(budget) && budget > 256 ? budget : 4096)};
 }
 
 // One JSON-RPC message per line. Never write diagnostics to the protocol stream.

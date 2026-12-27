@@ -10,12 +10,14 @@ const { Verifier, sha256 } = require('@loopforge/verifier');
 const { EvolutionEngine } = require('@loopforge/evolution-engine');
 const fs = require('node:fs/promises');
 const state = require('./state');
-const { resolvePaths, checkPaths, ensureLayout, runPath, writeRun, readRun, appendJournal, listRuns, error } = state;
+const { resolvePaths, checkPaths, ensureLayout, runPath, writeRun, readRun, appendJournal, listRuns, environmentSafety, error } = state;
 const VERSION = require('../package.json').version;
 
 async function doctor(options = {}) {
   const paths = resolvePaths(options);
   const errors = [];
+  const safety = environmentSafety(options);
+  if (!safety.ok) errors.push(safety.errorCode);
   try { await ensureLayout(paths); } catch (e) { errors.push(e.code || 'STATE_ROOT_UNAVAILABLE'); }
   const ok = errors.length === 0;
   const external = !errors.includes('STATE_ROOT_INSIDE_REPOSITORY');
@@ -31,7 +33,7 @@ function parseArgs(argv) {
     const item = argv[i];
     if (!item.startsWith('--')) { options._.push(item); continue; }
     const key = item.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-    if (['json','ownedOnly','plan','apply','pauseBeforeVerdict'].includes(key)) options[key] = true;
+    if (['json','ownedOnly','plan','apply','pauseBeforeVerdict','finalVerification'].includes(key)) options[key] = true;
     else if (argv[i+1] && !argv[i+1].startsWith('--')) options[key] = argv[++i];
     else throw error('INVALID_ARGUMENT');
   }
@@ -40,6 +42,7 @@ function parseArgs(argv) {
 async function bootstrap(paths, options) {
   const runId = options.run ?? `run-${randomUUID()}`;
   const run = { schemaVersion:'1.0', runId, taskId:options.task || runId, scenario:options.scenario || null,
+    productId:options.productId || 'default',
     repoRoot:state.canonical(paths.repoRoot), state:'prepare', iteration:0, events:[], evidenceLevel:'code-static',
     createdAt:new Date().toISOString(), finalized:false };
   await writeRun(paths, run, true);
@@ -53,6 +56,7 @@ function tools(options) {
   return mcp.createToolRegistry({
     harness_init:route('init'), harness_detect:route('detect'), harness_doctor:route('doctor'),
     harness_bootstrap:route('bootstrap'), harness_collect_evidence:route('handoff'),
+    harness_read_artifact:route('read-artifact'),
     harness_gc_plan:route('gc'), harness_gc_apply:route('gc',{apply:true,ownedOnly:true}),
     harness_worktree_status:route('worktree',{_:['status']}),
     harness_run_scenario:route('run'), harness_resume_run:route('resume'), harness_finalize:route('finalize'),
@@ -85,19 +89,27 @@ async function execute(command,paths,options) {
   const manifestSha = process.env.LOOPFORGE_VERIFIER_MANIFEST_SHA;
   const verifier = trustRoot && manifestSha ? new Verifier({...paths,trustRoot,manifestSha}) : undefined;
   const adapter = operatorModule(paths);
-  const runner = typeof adapter.run === 'function' ? context => adapter.run({...context,repoRoot:paths.repoRoot,artifactRoot:paths.artifactRoot}) : undefined;
+  const runner = typeof adapter.run === 'function' ? context => adapter.run({...context,repoRoot:paths.repoRoot,artifactRoot:paths.artifactRoot,
+    productId:checkpoint.productId || options.productId || 'default',
+    env:{HARNESS_RUN_ID:context.runId,HARNESS_WORKTREE_ID:context.worktreeId}}) : undefined;
+  const cleanContextRunner = typeof adapter.cleanContext === 'function'
+    ? context => adapter.cleanContext({...context,repoRoot:paths.repoRoot,artifactRoot:paths.artifactRoot,
+      env:{HARNESS_RUN_ID:context.runId,HARNESS_WORKTREE_ID:context.worktreeId}})
+    : undefined;
   const manager = new ResourceManager(paths);
   const orchestrator = new Orchestrator({
-    runner, verifier, resourceManager:manager, maxIterations,
+    runner, cleanContextRunner, verifier, resourceManager:manager, maxIterations,
     checkpoint:async run => {
       await writeRun(paths,run);
       await appendJournal(paths,{event:run.state,runId:run.runId,iteration:run.iteration,finalized:run.finalized});
     },
   });
-  const worktreeId = sha256(checkpoint.repoRoot);
+  const productId = checkpoint.productId || options.productId || 'default';
+  const worktreeId = sha256(`${state.normalizeCanonical(checkpoint.repoRoot)}\0${productId}`);
   const input = {
-    checkpoint, runId:checkpoint.runId, repoId:worktreeId, worktreeId, signal:options.signal,
+    checkpoint, runId:checkpoint.runId, repoId:sha256(state.normalizeCanonical(checkpoint.repoRoot)), productId, worktreeId, signal:options.signal,
     resourceKinds:adapter.resourceKinds ?? [], pauseBeforeVerdict:options.pauseBeforeVerdict,
+    finalVerification:options.finalVerification,
     resourceMetadata:{lockKey:`run:${checkpoint.runId}`},
   };
   const run = command === 'resume' ? await orchestrator.resume(checkpoint.runId,input) : await orchestrator[command](input);
@@ -107,6 +119,8 @@ async function execute(command,paths,options) {
 }
 async function commandResult(command, options = {}) {
   const paths = resolvePaths(options);
+  const safety = environmentSafety(options);
+  if (!safety.ok && command !== 'doctor') throw error(safety.errorCode);
   if (command === 'doctor') return doctor(options);
   checkPaths(paths);
   if (options.run !== undefined) runPath(paths, options.run);
@@ -140,7 +154,7 @@ async function commandResult(command, options = {}) {
   if (command === 'worktree') {
     const action = options._?.[0] || 'status';
     const repositoryRoot = state.canonical(paths.repoRoot);
-    const worktreeId = require('node:crypto').createHash('sha256').update(repositoryRoot).digest('hex');
+    const worktreeId = require('node:crypto').createHash('sha256').update(`${state.normalizeCanonical(repositoryRoot)}\0${options.productId || 'default'}`).digest('hex');
     const file = path.join(paths.stateRoot,`worktree-${worktreeId}.json`);
     if (action === 'register') {
       await ensureLayout(paths);
@@ -176,6 +190,18 @@ async function commandResult(command, options = {}) {
   }
   if (command === 'status') return { command, paths, runs:await listRuns(paths), doctor:await doctor(options) };
   if (command === 'handoff') return { command, run:await readRun(paths, options.run), next:'resume' };
+  if (command === 'read-artifact') {
+    if (typeof options.artifactPath !== 'string' || !Number.isInteger(Number(options.offset ?? 0)) ||
+        !Number.isInteger(Number(options.limit ?? 0)) || Number(options.offset ?? 0) < 0 || Number(options.limit ?? 0) < 1) {
+      throw error('INVALID_ARGUMENT');
+    }
+    const root = state.canonical(paths.artifactRoot);
+    const file = state.canonical(path.resolve(paths.artifactRoot, options.artifactPath));
+    if (!state.isWithin(root, file) || !file.startsWith(`${root}${path.sep}`)) throw error('INVALID_ARTIFACT_PATH');
+    const content = await fs.readFile(file, 'utf8');
+    const offset = Number(options.offset ?? 0), limit = Math.min(Number(options.limit), 4096);
+    return { command, artifactPath: path.relative(root, file).replaceAll(path.sep, '/'), offset, limit, content:content.slice(offset, offset + limit), truncated:offset + limit < content.length };
+  }
   return null;
 }
 async function main(argv = process.argv.slice(2)) {

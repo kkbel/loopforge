@@ -52,7 +52,7 @@ test('three generated clients launch over stdio and hand off the same persisted 
     assert.equal(child.status,0,child.stderr);
     const results = child.stdout.trim().split('\n').map(JSON.parse).sort((a,b)=>a.id-b.id).map(r=>r.result);
     assert.equal(results[0].serverInfo.name,'loopforge');
-    assert.equal(results[1].tools.length,15);
+    assert.equal(results[1].tools.length,16);
     const data = JSON.parse(results[2].content[0].text);
     assert.equal(data.correlationId,`trace-${i}`);
     assert.equal(data.result.run.runId,runId);

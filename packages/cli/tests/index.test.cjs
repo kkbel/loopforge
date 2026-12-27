@@ -3,7 +3,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { doctor, resolvePaths, isWithin, ERROR_CODES } = require('../dist/index.js');
+const { doctor, resolvePaths, isWithin, canonical, environmentSafety, ERROR_CODES } = require('../dist/index.js');
+
+test('canonical path identity is case and slash stable and environment policy fails closed', () => {
+  assert.equal(canonical(process.cwd()), canonical(process.cwd()).replace(/\\/g, '/'));
+  assert.equal(environmentSafety({ envPolicy: JSON.stringify({ allow: { API_ORIGIN: ['https://test.local'] } }), apiOrigin: 'https://prod.example' }).errorCode, 'ENV_SAFETY_BLOCKED');
+  assert.equal(environmentSafety({ envPolicy: JSON.stringify({ allow: { API_ORIGIN: ['https://test.local'] } }), apiOrigin: 'https://test.local/api' }).ok, true);
+});
 
 test('resolves state outside the repository by default', async () => {
   const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'loopforge-repo-'));

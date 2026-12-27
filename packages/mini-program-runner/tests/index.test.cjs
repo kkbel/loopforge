@@ -1,6 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { runMiniProgram } = require("../dist/index.js");
+const { GlobalMiniProgramLock } = require("../dist/index.js");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 
 const identity = {
   appId: "wx-test", artifactSha: "b".repeat(64), product: "fixture", apiOrigin: "https://fixture.test",
@@ -60,4 +64,27 @@ test("an explicit simulated adapter only proves protocol execution", async () =>
   assert.equal(result.evidence.evidenceLevel, "code-static");
   assert.equal(result.evidence.runtimeIdentity.appId, identity.appId);
   assert.deepEqual(result.evidence.events.map(event => event.method), ["import", "build", "relaunch", "act", "evaluate"]);
+});
+
+test("expired WeChat login fails before importing a project", async () => {
+  let imported = false;
+  const result = await runMiniProgram({}, {
+    loginStatus: () => ({ loggedIn: false }),
+    health: () => ({ ok: true, runtime: identity.runtime }),
+    import: () => { imported = true; },
+  });
+  assert.equal(result.errorCode, "WECHAT_DEVTOOLS_LOGIN_REQUIRED");
+  assert.equal(imported, false);
+});
+
+test("global WeChat lock serializes worktrees and releases after completion", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "loopforge-wechat-lock-"));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const a = new GlobalMiniProgramLock(root, {timeoutMs:20, pollMs:2});
+  const b = new GlobalMiniProgramLock(root, {timeoutMs:10, pollMs:2});
+  await a.acquire({runId:"a",worktreeId:"w1"});
+  await assert.rejects(() => b.acquire({runId:"b",worktreeId:"w2"}), {code:"WECHAT_DEVTOOLS_LOCK_HELD"});
+  await a.release();
+  await b.acquire({runId:"b",worktreeId:"w2"});
+  await b.release();
 });

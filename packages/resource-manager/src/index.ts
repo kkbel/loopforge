@@ -8,7 +8,7 @@ export type ResourceState = (typeof RESOURCE_STATES)[number];
 export const RESOURCE_KINDS = ["port", "browser-profile", "db-schema", "minio-prefix", "artifact-dir", "container"] as const;
 export type ResourceKind = (typeof RESOURCE_KINDS)[number];
 
-export interface WorkIdentity { repoId: string; worktreeId: string; runId: string; workerId: string; }
+export interface WorkIdentity { repoId: string; worktreeId: string; runId: string; workerId: string; productId?: string; }
 export interface SafetyFacts {
   dirty?: boolean; untracked?: boolean; uniqueCommits?: boolean; activePr?: boolean;
   lockHeld?: boolean; activeProcess?: boolean;
@@ -173,7 +173,9 @@ export class ResourceManager {
       if (idempotencyKey) {
         const existing = all.find((lease) => lease.idempotencyKey === idempotencyKey);
         if (existing) {
-          if (existing.identity.repoId !== identity.repoId || existing.identity.workerId !== identity.workerId ||
+          if (existing.identity.repoId !== identity.repoId ||
+              (existing.identity.productId ?? "default") !== (identity.productId ?? "default") ||
+              existing.identity.workerId !== identity.workerId ||
               existing.identity.worktreeId !== identity.worktreeId || existing.identity.runId !== identity.runId) {
             throw new ResourceManagerError("IDEMPOTENCY_CONFLICT", "idempotency key belongs to another identity");
           }

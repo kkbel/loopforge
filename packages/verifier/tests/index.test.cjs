@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { execFileSync } = require("node:child_process");
 const { ArtifactStore } = require("../../artifact-store/src/index.js");
 const { Verifier, createManifest, sha256, verifyManifest, verifyVerdict } = require("../dist/index.js");
 
@@ -100,4 +101,19 @@ test("policy cannot come from a writable project, the store, or an unpinned repl
   const replacement = createManifest({ ...manifest, expected: { ...manifest.expected, dom: {} } });
   fs.writeFileSync(policyPath, JSON.stringify(replacement));
   assert.equal(verifier.run({ ...input, manifestSha: replacement.manifestSha }).errorCode, "VERIFIER_MANIFEST_INVALID");
+});
+
+test("baseline commit file digests are checked before the evaluator runs", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "loopforge-baseline-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", root]);
+  const file = path.join(root, "baseline.txt");
+  fs.writeFileSync(file, "baseline");
+  execFileSync("git", ["-C", root, "add", "baseline.txt"]);
+  execFileSync("git", ["-C", root, "-c", "user.email=test@example.com", "-c", "user.name=test", "commit", "-qm", "baseline"]);
+  const commit = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const digest = sha256("baseline");
+  assert.equal(require("../dist").verifyBaseline(root, { baselineCommitSha: commit, baselineFiles: { "baseline.txt": digest } }).valid, true);
+  fs.writeFileSync(file, "tampered");
+  assert.equal(require("../dist").verifyBaseline(root, { baselineCommitSha: commit, baselineFiles: { "baseline.txt": sha256("tampered") } }).valid, false);
 });

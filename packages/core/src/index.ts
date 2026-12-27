@@ -232,3 +232,33 @@ export class HarnessStateMachine<Context extends Record<string, unknown>> {
 export function allowedTransitions(state: HarnessState): readonly HarnessState[] {
   return TRANSITIONS[state];
 }
+
+export interface HarnessProcessOptions {
+  runId: string;
+  worktreeId: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+/** Spawn a child with an explicit harness ownership marker for cleanup. */
+export function harnessProcessEnv(options: HarnessProcessOptions): NodeJS.ProcessEnv {
+  if (!options?.runId || !options?.worktreeId) throw new HarnessError("RUN_FAILED", "runId and worktreeId are required");
+  return { ...process.env, ...(options.env ?? {}), HARNESS_RUN_ID: options.runId, HARNESS_WORKTREE_ID: options.worktreeId };
+}
+
+/** Best-effort process-tree termination. Windows uses taskkill /T; callers still quarantine resources. */
+export async function terminateHarnessProcess(pid: number, retries = 3): Promise<{ terminated: boolean; attempts: number }> {
+  if (!Number.isInteger(pid) || pid <= 0) return { terminated: false, attempts: 0 };
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const run = promisify(execFile);
+  for (let attempt = 1; attempt <= Math.max(1, retries); attempt++) {
+    try {
+      if (process.platform === "win32") await run("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
+      else process.kill(pid, "SIGTERM");
+      return { terminated: true, attempts: attempt };
+    } catch {
+      if (attempt < retries) await new Promise(resolve => setTimeout(resolve, 50 * 2 ** (attempt - 1)));
+    }
+  }
+  return { terminated: false, attempts: Math.max(1, retries) };
+}

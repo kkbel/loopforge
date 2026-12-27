@@ -1,9 +1,37 @@
 const crypto = require("node:crypto");
+const fs = require("node:fs/promises");
+const path = require("node:path");
 
 const MINI_STATES = ["idle", "imported", "built", "relaunched", "acted", "evaluated", "observed", "unavailable"];
 const NATIVE_PROBES = new Set(["wechat-mcp", "wechat-cli", "wechat-http", "miniprogram-automator", "uni-automator"]);
 const IDENTITY_FIELDS = ["appId", "product", "apiOrigin", "runtime", "toolVersion", "sourceSha", "buildId", "artifactSha"];
 const present = value => typeof value === "string" && value.trim() && value.trim().toLowerCase() !== "unknown";
+
+class GlobalMiniProgramLock {
+  constructor(stateRoot, { timeoutMs = 30000, pollMs = 50 } = {}) {
+    this.file = path.join(stateRoot, "mini-program-runner", "wechat-global.lock");
+    this.timeoutMs = timeoutMs; this.pollMs = pollMs; this.held = false;
+  }
+  async acquire(metadata = {}) {
+    await fs.mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
+    const deadline = Date.now() + this.timeoutMs;
+    for (;;) {
+      try {
+        await fs.writeFile(this.file, JSON.stringify({ ...metadata, pid:process.pid, acquiredAt:new Date().toISOString() }) + "\n", { flag:"wx", mode:0o600 });
+        this.held = true; return;
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        if (Date.now() >= deadline) throw Object.assign(new Error("WECHAT_DEVTOOLS_LOCK_HELD"), { code:"WECHAT_DEVTOOLS_LOCK_HELD" });
+        await new Promise(resolve => setTimeout(resolve, this.pollMs));
+      }
+    }
+  }
+  async release() {
+    if (!this.held) return;
+    this.held = false;
+    await fs.unlink(this.file).catch(() => {});
+  }
+}
 
 function validObservation(observation, expected, probe) {
   const identity = observation?.runtimeIdentity;
@@ -26,9 +54,9 @@ class MiniProgramRunner {
     this.expected = {};
   }
 
-  unavailable() {
+  unavailable(errorCode = "UNAVAILABLE_NATIVE_PROBE") {
     this.state = "unavailable";
-    return { ok: false, status: "unavailable", state: this.state, evidenceLevel: "code-static", errorCode: "UNAVAILABLE_NATIVE_PROBE" };
+    return { ok: false, status: "unavailable", state: this.state, evidenceLevel: "code-static", errorCode };
   }
 
   async probe(method, input) {
@@ -51,13 +79,19 @@ class MiniProgramRunner {
 
   async health() {
     try {
+      if (typeof this.adapter.loginStatus === "function") {
+        const login = await this.probe("loginStatus", {});
+        if (login === false || login?.ok === false || login?.loggedIn === false || login?.status === "expired" || login?.errorCode === "WECHAT_DEVTOOLS_LOGIN_REQUIRED") {
+          return this.unavailable("WECHAT_DEVTOOLS_LOGIN_REQUIRED");
+        }
+      }
       const result = await this.probe("health", {});
       if (result?.ok !== true || !NATIVE_PROBES.has(result.runtime)) return this.unavailable();
       this.runtime = result.runtime;
       this.simulated = result.simulated === true || this.adapter.simulated === true;
       return { ok: true, runtime: this.runtime };
-    } catch {
-      return this.unavailable();
+    } catch (error) {
+      return this.unavailable(error?.code === "WECHAT_DEVTOOLS_LOGIN_REQUIRED" ? error.code : undefined);
     }
   }
 
@@ -106,14 +140,21 @@ class MiniProgramRunner {
 }
 
 async function runMiniProgram(input = {}, adapter = {}) {
-  const runner = new MiniProgramRunner(adapter, { timeoutMs: input.timeoutMs });
-  const imported = await runner.importProject({ sourceSha: input.sourceSha, buildId: input.buildId, ...input.import });
-  if (!imported.ok) return imported;
-  for (const method of ["build", "relaunch", "act", "evaluate"]) {
-    const result = await runner[method](input[method] || {});
-    if (!result.ok) return result;
+  const stateRoot = input.stateRoot || adapter.stateRoot;
+  const lock = stateRoot ? new GlobalMiniProgramLock(stateRoot, { timeoutMs: input.lockTimeoutMs ?? input.timeoutMs ?? 30000 }) : null;
+  if (lock) await lock.acquire({runId:input.runId,worktreeId:input.worktreeId});
+  try {
+    const runner = new MiniProgramRunner(adapter, { timeoutMs: input.timeoutMs });
+    const imported = await runner.importProject({ sourceSha: input.sourceSha, buildId: input.buildId, ...input.import });
+    if (!imported.ok) return imported;
+    for (const method of ["build", "relaunch", "act", "evaluate"]) {
+      const result = await runner[method](input[method] || {});
+      if (!result.ok) return result;
+    }
+    return runner.observe();
+  } finally {
+    await lock?.release();
   }
-  return runner.observe();
 }
 
-module.exports = { MINI_STATES, MiniProgramRunner, runMiniProgram };
+module.exports = { MINI_STATES, MiniProgramRunner, GlobalMiniProgramLock, runMiniProgram };

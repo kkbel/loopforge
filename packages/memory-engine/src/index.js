@@ -23,20 +23,20 @@ class MemoryEngine {
   }
 
   record(input) {
-    const { scope, projectId, worktreeId, taskId, content } = input;
+    const { scope, projectId, productId, worktreeId, taskId, content } = input;
     if (!SCOPES.includes(scope)) throw new Error("INVALID_MEMORY_SCOPE");
     if (scope === "global" && [projectId, worktreeId, taskId].some((id) => id != null)) {
       throw new Error("INVALID_GLOBAL_NAMESPACE");
     }
     const key = input.key ?? hash(content);
-    const id = hash([scope, projectId, worktreeId, taskId, key]);
+    const id = hash([scope, projectId, productId, worktreeId, taskId, key]);
     const old = this.items.get(id);
     const sameContent = old && isDeepStrictEqual(old.content, content);
     const provenance = input.provenance === undefined && sameContent ? old.provenance : input.provenance ?? null;
     const unchanged = sameContent && isDeepStrictEqual(old.provenance, provenance);
     const now = this.now();
     const item = {
-      id, key, scope, projectId, worktreeId, taskId,
+      id, key, scope, projectId, productId, worktreeId, taskId,
       content: snapshot(content), provenance: snapshot(provenance),
       confidence: input.confidence ?? (unchanged ? old.confidence : 1),
       verified: input.verified === undefined ? Boolean(unchanged && old.verified) : input.verified === true,
@@ -47,9 +47,9 @@ class MemoryEngine {
     return { ...snapshot(item), deduplicated: Boolean(old) };
   }
 
-  query({ scope, projectId, worktreeId, taskId, text } = {}) {
+  query({ scope, projectId, productId, worktreeId, taskId, text } = {}) {
     const now = this.now();
-    const filters = Object.entries({ scope, projectId, worktreeId, taskId });
+    const filters = Object.entries({ scope, projectId, productId, worktreeId, taskId });
     return [...this.items.values()]
       .filter((item) => filters.every(([field, value]) => value === undefined || item[field] === value))
       .filter((item) => !text || JSON.stringify(item.content).toLowerCase().includes(text.toLowerCase()))

@@ -7,6 +7,7 @@ const { randomUUID } = require('node:crypto');
 const ERROR_CODES = Object.freeze(Object.fromEntries([
   'STATE_ROOT_INSIDE_REPOSITORY', 'STATE_ROOT_UNAVAILABLE', 'ARTIFACT_ROOT_UNAVAILABLE',
   'JOURNAL_UNAVAILABLE', 'RUN_NOT_FOUND', 'RUNTIME_NOT_CONFIGURED', 'INVALID_RUN_ID',
+  'ENV_SAFETY_BLOCKED',
 ].map(code => [code, code])));
 const error = code => Object.assign(new Error(code), { code });
 function defaultStateRoot() {
@@ -29,9 +30,41 @@ function isWithin(parent, child) {
 // Resolve even a not-yet-created directory through its nearest existing ancestor.
 function canonical(file) {
   const entry = sync.lstatSync(file, { throwIfNoEntry: false });
-  if (entry) return sync.realpathSync.native(file);
+  if (entry) return normalizeCanonical(sync.realpathSync.native(file));
   if (path.dirname(file) === file) throw error('STATE_ROOT_UNAVAILABLE');
-  return path.join(canonical(path.dirname(file)), path.basename(file));
+  return normalizeCanonical(path.join(canonical(path.dirname(file)), path.basename(file)));
+}
+function normalizeCanonical(file) {
+  let value = String(file).replace(/\\/g, '/').replace(/\/+$/, '');
+  if (/^[A-Z]:/.test(value)) value = value[0].toLowerCase() + value.slice(1);
+  return value || '/';
+}
+function environmentSafety(options = {}) {
+  const policyText = options.envPolicy || process.env.LOOPFORGE_ENV_POLICY_JSON;
+  if (!policyText) return { ok: true, checked: false };
+  let policy;
+  try { policy = typeof policyText === 'string' ? JSON.parse(policyText) : policyText; }
+  catch { return { ok: false, errorCode: 'ENV_SAFETY_BLOCKED', reason: 'INVALID_ENV_POLICY' }; }
+  const values = {
+    DATABASE_URL: options.databaseUrl || process.env.DATABASE_URL || '',
+    API_ORIGIN: options.apiOrigin || process.env.API_ORIGIN || '',
+    MINIO_ENDPOINT: options.minioEndpoint || process.env.MINIO_ENDPOINT || '',
+    AppID: options.appId || process.env.LOOPFORGE_APP_ID || process.env.APP_ID || '',
+  };
+  const deny = [...(policy.deny || []), 'ua18', 'production', 'prod'];
+  const allowed = policy.allow || {};
+  for (const [key, value] of Object.entries(values)) {
+    if (!value) continue;
+    const text = String(value).toLowerCase();
+    if (deny.some(item => text.includes(String(item).toLowerCase()))) {
+      return { ok: false, errorCode: 'ENV_SAFETY_BLOCKED', reason: `${key}_DENIED` };
+    }
+    const rules = allowed[key];
+    if (Array.isArray(rules) && rules.length && !rules.some(rule => text.includes(String(rule).toLowerCase()))) {
+      return { ok: false, errorCode: 'ENV_SAFETY_BLOCKED', reason: `${key}_NOT_ALLOWLISTED` };
+    }
+  }
+  return { ok: true, checked: true };
 }
 function resolvePaths(options = {}) {
   const repoRoot = path.resolve(options.repoRoot || nearestRepositoryRoot() || process.cwd());
@@ -42,10 +75,12 @@ function resolvePaths(options = {}) {
 function checkPaths(paths) {
   const { repoRoot, stateRoot, artifactRoot, runsRoot, journalPath } = paths;
   const repo = canonical(repoRoot);
+  const state = canonical(stateRoot);
   for (const file of [stateRoot, artifactRoot, runsRoot, journalPath, path.join(stateRoot, 'resource-manager'), path.join(stateRoot, 'evolution')]) {
     const resolved = canonical(file);
-    if (isWithin(repoRoot, file) || isWithin(repo, resolved) || nearestRepositoryRoot(resolved)) throw error('STATE_ROOT_INSIDE_REPOSITORY');
-    if (file !== stateRoot && file !== artifactRoot && resolved !== path.join(canonical(stateRoot), path.relative(stateRoot, file))) throw error('UNSAFE_STATE_PATH');
+    if (isWithin(repo, normalizeCanonical(file)) || isWithin(repo, resolved) || nearestRepositoryRoot(file)) throw error('STATE_ROOT_INSIDE_REPOSITORY');
+    const expected = normalizeCanonical(path.join(state, path.relative(stateRoot, file)));
+    if (file !== stateRoot && file !== artifactRoot && resolved !== expected) throw error('UNSAFE_STATE_PATH');
   }
   if ((sync.statSync(journalPath, { throwIfNoEntry: false })?.nlink ?? 1) > 1) throw error('UNSAFE_STATE_PATH');
 }
@@ -95,4 +130,4 @@ async function listRuns(paths) {
   }
   return runs;
 }
-module.exports = { ERROR_CODES, error, defaultStateRoot, nearestRepositoryRoot, isWithin, canonical, resolvePaths, checkPaths, runPath, ensureLayout, appendJournal, readRun, writeRun, listRuns };
+module.exports = { ERROR_CODES, error, defaultStateRoot, nearestRepositoryRoot, isWithin, normalizeCanonical, canonical, environmentSafety, resolvePaths, checkPaths, runPath, ensureLayout, appendJournal, readRun, writeRun, listRuns };

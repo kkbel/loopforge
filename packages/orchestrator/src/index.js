@@ -71,7 +71,8 @@ class Orchestrator {
             run.state = 'launch_runtime';
             await this.save(run);
             if (typeof this.runner !== 'function') throw {code:'RUNTIME_NOT_CONFIGURED'};
-            const observation = await this.runner({runId:id,taskId:run.taskId,scenario:run.scenario ?? input.scenario,
+            const observation = await this.runner({runId:id,taskId:run.taskId,repoId:identity.repoId,
+              worktreeId:identity.worktreeId,productId:identity.productId,scenario:run.scenario ?? input.scenario,
               iteration,signal:input.signal,allocations:lease?.allocations});
             if (failed(observation)) throw observation || {code:'RUNTIME_UNAVAILABLE'};
             const needsCleanContext = input.finalVerification === true
@@ -81,6 +82,7 @@ class Orchestrator {
               if (typeof this.cleanContextRunner !== 'function') throw {code:'CLEAN_CONTEXT_REQUIRED'};
               const clean = await this.cleanContextRunner({
                 runId:id, taskId:run.taskId, scenario:run.scenario ?? input.scenario,
+                repoId:identity.repoId, worktreeId:identity.worktreeId, productId:identity.productId,
                 signal:input.signal, allocations:lease?.allocations, phase:'clean-context',
               });
               if (!clean || clean.ok === false || clean.cleanContext !== true || clean.hardReload !== true) {

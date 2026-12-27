@@ -26,10 +26,35 @@ function createManifest(input = {}) {
     buildId: input.buildId,
     artifactDigests: sorted(input.artifactDigests),
     evidenceLevel: input.evidenceLevel,
+    ...(input.baselineCommitSha ? { baselineCommitSha: input.baselineCommitSha } : {}),
+    ...(input.baselineFiles ? { baselineFiles: input.baselineFiles } : {}),
     expected: input.expected,
     protected: true,
   };
   return { ...manifest, manifestSha: sha256(manifest) };
+}
+
+function verifyBaseline(repoRoot, manifest) {
+  if (!manifest.baselineCommitSha) return { valid: true, checked: false };
+  if (!repoRoot || !/^[0-9a-f]{7,64}$/i.test(manifest.baselineCommitSha)) {
+    return { valid: false, reason: "VERIFIER_BASELINE_INVALID" };
+  }
+  const files = manifest.baselineFiles || {};
+  try {
+    for (const [file, expected] of Object.entries(files)) {
+      if (!/^[0-9a-f]{64}$/i.test(expected) || file.includes("..") || path.isAbsolute(file)) {
+        return { valid: false, reason: "VERIFIER_BASELINE_INVALID" };
+      }
+      const result = spawnSync("git", ["-C", repoRoot, "show", `${manifest.baselineCommitSha}:${file}`], { encoding: null, maxBuffer: 32 * 1024 * 1024 });
+      if (result.status !== 0 || sha256(result.stdout) !== expected.toLowerCase()) {
+        return { valid: false, reason: "VERIFIER_TAMPERED" };
+      }
+    }
+    const commit = spawnSync("git", ["-C", repoRoot, "cat-file", "-e", `${manifest.baselineCommitSha}^{commit}`], { encoding: "utf8" });
+    return commit.status === 0 ? { valid: true, checked: true } : { valid: false, reason: "VERIFIER_BASELINE_INVALID" };
+  } catch {
+    return { valid: false, reason: "VERIFIER_BASELINE_INVALID" };
+  }
 }
 
 function verifyManifest(manifest, expectedSha) {
@@ -93,6 +118,8 @@ class Verifier {
       const trustRoot = fs.realpathSync(this.trustRoot);
       const artifactRoot = fs.realpathSync(this.artifactRoot);
       const repoRoot = fs.realpathSync(this.repoRoot);
+      const baseline = verifyBaseline(repoRoot, this.manifest());
+      if (!baseline.valid) return failure(baseline.reason);
       if ([repoRoot, artifactRoot].some(dir => contains(dir, trustRoot) || contains(trustRoot, dir))) {
         return failure("VERIFIER_TRUST_OVERLAP");
       }
@@ -124,4 +151,4 @@ class Verifier {
   }
 }
 
-module.exports = { VERIFIER_VERSION, LAYERS, sha256, createManifest, verifyManifest, verifyVerdict, detectMutation, Verifier };
+module.exports = { VERIFIER_VERSION, LAYERS, sha256, createManifest, verifyManifest, verifyVerdict, detectMutation, verifyBaseline, Verifier };

@@ -56,6 +56,7 @@ class ArtifactStore {
       digest,
       size: buffer.length,
       mediaType: options.mediaType || 'application/octet-stream',
+      ...(options.productId ? { productId: options.productId } : {}),
       relativePath: path.relative(this.root, destination).replaceAll(path.sep, '/'),
     };
     const manifestFile = this.manifestPath(digest);
