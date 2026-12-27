@@ -11,7 +11,7 @@ const { createManifest, packageIntegrity } = require("../packages/release/src/in
 
 const { values: args } = parseArgs({ options: {
   out:{type:"string"}, baseline:{type:"string"}, version:{type:"string"},
-  "allow-dirty":{type:"boolean"}, "verify-docker":{type:"boolean"},
+  "allow-dirty":{type:"boolean"}, "verify-docker":{type:"boolean"}, "verifier-sha":{type:"string"},
 } });
 const root = path.resolve(__dirname,"..");
 const run = (exe,argv) => execFileSync(exe,argv,{cwd:root,encoding:"utf8",windowsHide:true,maxBuffer:8*1024*1024}).trim();
@@ -49,11 +49,15 @@ function scan(dir) {
   return hashes;
 }
 
-// Compile all sources as one isolated graph; use the frozen workspace installation
-// to resolve external packages even while rebuilding an earlier Git commit.
+// Resolve external packages from the frozen toolchain even for an older commit.
 function compile(source,compiled,packages) {
+  // The verifier manifest pins the exact evaluator bytes. NodeNext can add
+  // a strict-mode directive that the verifier's own CommonJS build omits.
+  // Compile only from the archived sources, never copy a local dist.
+  run(process.execPath,[require.resolve("typescript/bin/tsc"),"-p",join(source,"packages","verifier","tsconfig.json"),
+    "--outDir",join(compiled,"verifier","src")]);
   const names = [];
-  for (const folder of packages) walk(join(source,"packages",folder,"src"),f=>{
+  for (const folder of packages.filter(name=>name!=="verifier")) walk(join(source,"packages",folder,"src"),f=>{
     if (/\.[jt]s$/.test(f)) names.push(f);
   });
   const program = ts.createProgram(names,{
@@ -84,7 +88,7 @@ function bundleExternal(name,base,deps,versions) {
   for (const dep of Object.keys(pkg.dependencies || {})) bundleExternal(dep,dir,deps,versions);
 }
 
-function build(temp,out,sourceSha,{dirty=false,version}={}) {
+function build(temp,out,sourceSha,{dirty=false,version,worktreePin}={}) {
   const work = fs.mkdtempSync(join(temp,"build-"));
   const source = dirty ? root : join(work,"src");
   if (!dirty) {
@@ -138,11 +142,16 @@ function build(temp,out,sourceSha,{dirty=false,version}={}) {
     if (fs.existsSync(join(source,file))) fs.cpSync(join(source,file),join(stage,file),{recursive:true});
   }
   const files = scan(stage);
+  const verifierSha = files["node_modules/@loopforge/verifier/dist/evaluate.js"];
+  if (!verifierSha || (worktreePin !== undefined && verifierSha !== worktreePin)) {
+    throw Error("Packaged evaluator does not match the trusted verifier pin");
+  }
   const tarball = `loopforge-${releaseVersion}.tgz`;
   const target = join(out,tarball);
   if (fs.existsSync(target)) throw Error("Baseline and candidate must have distinct versions");
   run("tar",["-czf",target,"-C",work,"package"]);
   const report = {tarball,sha256:sha(fs.readFileSync(target)),dirty,manifest,files:Object.keys(files).length,workspacePackages:folders.length,
+    verifierSha,
     sourceLockSha256:sha(fs.readFileSync(join(source,"pnpm-lock.yaml")))};
   json(join(out,tarball+".json"),report);
   return report;
@@ -161,11 +170,12 @@ if (inside(root,out) || inside(root,fs.realpathSync(path.dirname(out)))) throw E
 const dirty = Boolean(git("status","--porcelain","--","packages","package.json","pnpm-lock.yaml","presets","scripts","docs","README.md","SECURITY.md"));
 if (dirty && !args["allow-dirty"]) throw Error("Commit the release inputs first, or use --allow-dirty for a local rehearsal");
 if (args.baseline && !/^[a-f0-9]{7,64}$/.test(args.baseline)) throw Error("Pass a Git commit SHA to --baseline");
+if (args["verifier-sha"] !== undefined && !/^[a-f0-9]{64}$/.test(args["verifier-sha"])) throw Error("Invalid verifier SHA-256");
 const parent = fs.realpathSync(tmpdir());
 const temp = fs.mkdtempSync(join(parent,"lf-pack-"));
 try {
   fs.mkdirSync(out,{mode:0o700});
-  const candidate = build(temp,out,git("rev-parse","HEAD"),{dirty,version:args.version});
+  const candidate = build(temp,out,git("rev-parse","HEAD"),{dirty,version:args.version,worktreePin:args["verifier-sha"]});
   const baseline = args.baseline ? build(temp,out,git("rev-parse",`${args.baseline}^{commit}`)) : undefined;
   json(join(out,"inputs.json"),{candidate,baseline});
   const report = {
@@ -175,6 +185,7 @@ try {
     candidate,baseline,verified:["source compilation","packaged files secret scan"],
     unverified:["registry publication","production deployment","native device execution"],
   };
+  if (args["verifier-sha"]) report.verified.push("candidate evaluator matched external verifier pin");
   if (args["verify-docker"]) {
     fs.copyFileSync(join(root,"packages/release/scripts/smoke.cjs"),join(out,"smoke.cjs"));
     report.container=dockerCheck(out);

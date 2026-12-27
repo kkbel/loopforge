@@ -20,7 +20,13 @@ Choose a **new** output directory outside the repository. The example
 rebuilds version 0.2.0 from commit `c002c60` and compares it to 0.2.1.
 The candidate and baseline must have distinct versions. The script compiles
 Git archives into new temporary directories using the current frozen build
-toolchain. The baseline is a rebuild, not the historical bytes of a registry
+toolchain. It uses the verifier package's own compiler settings to preserve
+the evaluator byte binding. When reusing an existing policy, add
+`--verifier-sha "$PINNED_VERIFIER_SHA"` with its independently recorded
+evaluator hash. A mismatch stops packaging before the candidate tarball is
+written. The report records `candidate.verifierSha` and the container checks
+the installed evaluator bytes.
+The baseline is a rebuild, not the historical bytes of a registry
 release. For exploratory runs only, `--allow-dirty` uses present worktree
 sources and explicitly marks the resulting report as uncommitted.
 

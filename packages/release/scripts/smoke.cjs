@@ -141,6 +141,8 @@ async function smoke() {
   });
   assert.equal(manager.checkCompatibility(candidate.manifest).compatible,true);
   assert.equal(manager.checkCompatibility(candidate.manifest,{nodeVersion:"18.0.0"}).compatible,false);
+  assert.equal(sha(fs.readFileSync(join(installed,"node_modules/@loopforge/verifier/dist/evaluate.js"))),
+    candidate.verifierSha,"installed evaluator digest");
   if (baseline) assert(compareVersion(candidate.manifest.version,baseline.manifest.version)>0);
   const packages = candidate.manifest.packages.filter(p=>p.name.startsWith("@loopforge/"));
   assert.equal(packages.length,candidate.workspacePackages);
