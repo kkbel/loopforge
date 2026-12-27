@@ -7,6 +7,7 @@ const hash = (value) => crypto.createHash("sha256").update(typeof value === "str
 const id = (prefix) => `${prefix}-${crypto.randomUUID()}`;
 const failure = (code) => Object.assign(new Error(code), { code });
 const nonnegative = (value) => Number.isFinite(value) && value >= 0;
+const validPull = value => typeof value === "string" && /^https:\/\/[^\s@?#]+\/pulls?\/[1-9]\d*$/.test(value);
 
 function budgetFailure(metrics, budget) {
   if (![budget.minQuality, budget.maxCost, budget.maxResource].every(nonnegative)) return "BUDGET_NOT_CONFIGURED";
@@ -231,28 +232,38 @@ class EvolutionEngine {
     finally { this.#promoting.delete(candidateId); }
   }
 
-  async _promote(candidateId, input) {
+  promotionReport(candidateId) {
     const candidate = this.#candidates.get(candidateId);
     if (!candidate) throw failure("EVOLUTION_CANDIDATE_NOT_FOUND");
     if (!this.#approved.has(candidateId) || candidate.status !== "evaluated" || hash(candidate.behavior) !== candidate.digest
       || budgetFailure(candidate.metrics, this.budget)) throw failure("EVOLUTION_PROMOTION_GATE_FAILED");
+    if (candidate.parentVersion !== this.activeVersion) throw failure("EVOLUTION_STALE_BASE");
+    return {candidateId,digest:candidate.digest,rollbackPointer:candidate.parentVersion,
+      evaluation:structuredClone(candidate.evaluations.at(-1)),baselineMetrics:structuredClone(this.baselineMetrics)};
+  }
+
+  async _promote(candidateId, input) {
+    const report = this.promotionReport(candidateId);
+    const candidate = this.#candidates.get(candidateId);
     if (candidate.risk === "high" || this._riskFor(candidate.behavior) === "high") {
-      const report = {candidateId,digest:candidate.digest,rollbackPointer:candidate.parentVersion,
-        evaluation:structuredClone(candidate.evaluations.at(-1)),baselineMetrics:structuredClone(this.baselineMetrics)};
-      if (!candidate.reviewUrl && typeof this.promotionGate.submit === "function") {
-        const submission = await this.promotionGate.submit(structuredClone(candidate),report);
-        if (!/^https:\/\/[^\s]+\/pulls?\/\d+$/.test(submission?.url)) throw failure("INVALID_CANDIDATE_PR");
-        candidate.reviewUrl = submission.url;
+      if (input.candidatePr != null && !validPull(input.candidatePr.url)) throw failure("INVALID_CANDIDATE_PR");
+      let url = input.candidatePr?.url ?? candidate.reviewUrl;
+      if (!url && typeof this.promotionGate.submit === "function") {
+        const submission = await this.promotionGate.submit(structuredClone(candidate),structuredClone(report));
+        if (!validPull(submission?.url)) throw failure("INVALID_CANDIDATE_PR");
+        candidate.reviewUrl = url = submission.url;
         this._persist();
       }
-      const url = candidate.reviewUrl ?? input.candidatePr?.url;
-      const review = typeof this.promotionGate.verify === "function" && /^https:\/\/[^\s]+\/pulls?\/\d+$/.test(url)
-        ? await this.promotionGate.verify(url,report) : null;
+      const review = typeof this.promotionGate.verify === "function" && validPull(url)
+        ? await this.promotionGate.verify(url,report,structuredClone(candidate)) : null;
       if (!review || review.approved !== true || review.merged !== true || review.digest !== candidate.digest
         || (/global|cross.?project/i.test(JSON.stringify(candidate.behavior)) && review.crossProjectHoldout !== true)) {
         throw failure("CANDIDATE_PR_APPROVAL_REQUIRED");
       }
       candidate.reviewUrl = url;
+      if (review.headSha && review.mergeSha && review.reviewId) {
+        candidate.review = { headSha:review.headSha, mergeSha:review.mergeSha, reviewId:review.reviewId };
+      }
     }
     if (!this.#approved.has(candidateId) || candidate.parentVersion !== this.activeVersion) throw failure("EVOLUTION_STALE_BASE");
     const version = input.version || id("version");
@@ -379,4 +390,4 @@ class EvolutionEngine {
   archive() { return structuredClone([...this.#candidates.values()]); }
 }
 
-module.exports = { CANDIDATE_STATES, EvolutionEngine, hash, ...require("./corpus") };
+module.exports = { CANDIDATE_STATES, EvolutionEngine, hash, ...require("./corpus"), ...require("./github") };

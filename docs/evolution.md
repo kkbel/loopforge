@@ -120,11 +120,71 @@ block promotion. Promotion authority expires on process restart; evaluate again.
 
 For high-risk changes, `submit(candidate,report)` creates a candidate PR and
 returns `{url}`. The report includes the candidate digest, replay summary,
-baseline metrics and rollback pointer. `verify(url,report)` must independently
+baseline metrics and rollback pointer. `verify(url,report,candidate)` must independently
 verify the repository, change, human approval and merge, returning
 `{approved:true,merged:true,digest}`. Global promotion additionally needs
 `crossProjectHoldout:true`. Missing approval leaves the cycle pending review.
 No default callback publishes changes on the user's behalf.
+
+### GitHub review for project changes
+
+Pin the destination, head branch, numeric repository ID, trusted human reviewer
+IDs and expected file hashes in operator configuration. Use exact Git blob
+**contents** for SHA-256 (including the final newline). The candidate's
+`behavior.files` must equal the ordered list of `{path,sha256}` pairs. A
+candidate cannot choose its own repository, reviewers, or approved file set.
+
+```js
+const { createGitHubPromotionGate } = require("@loopforge/evolution-engine");
+const promotionGate = createGitHubPromotionGate({
+  repository: "example/project", repositoryId, base: "main",
+  head: "candidate/optional-settings", headSha, reviewerIds, files,
+});
+const engine = new EvolutionEngine({ ...operatorEvaluation, promotionGate });
+const { candidate, result } = await engine.evaluate(candidateId);
+if (!result.passed) throw new Error("Candidate rejected");
+const report = engine.promotionReport(candidateId);
+const plan = promotionGate.plan(candidate, report);
+```
+
+Create one PR with exactly `plan.base`, `plan.head`, `plan.title` and
+`plan.body`. The body contains the behavior and file digests, stable sample
+counts, measured metrics and a rollback reference. It excludes event data,
+individual hidden cases and arbitrary proposal fields. The optional `headSha`
+pin should be the full commit ID from the trusted build. A new head requires
+a fresh approval; update the pin only after inspecting the replacement.
+
+For automated submission, install an operator-only
+`createPullRequest(route, payload)` callback which posts the supplied JSON to
+GitHub's repository pulls endpoint and returns `{html_url}`. This enables
+`submit` during `engine.promote(candidateId)`. A retry reuses the saved URL.
+An externally created PR supplied as `{candidatePr:{url}}` skips submission.
+The default reader performs unauthenticated GET requests to the public GitHub
+API with redirects disabled. Private installations can inject `read(route)`
+which performs a fresh authenticated GET and returns its parsed JSON. Never
+load either transport from a candidate checkout.
+
+```js
+const status = await promotionGate.verify(url, report, candidate);
+// An operator checks status.readyToMerge, then merges outside LoopForge
+// with status.headSha as the required head. An open PR cannot promote.
+// After merge, re-evaluate first if the process has restarted.
+if (status.merged) {
+  await engine.promote(candidateId, { candidatePr: { url } });
+}
+```
+
+Preflight requires a non-draft PR with clean mergeability and a current GitHub
+`APPROVED` review of the exact head by an allowlisted user other than the PR
+author. A comment, bot review, self-review or administrative merge cannot
+replace it. A dismissed or superseded approval no longer counts. The gate
+checks review pages for outstanding change requests from trusted reviewers.
+After merge it rereads GitHub, requires approval no later than the merge,
+checks the merge belongs to the destination branch and verifies the same
+file bytes at the reviewed, merged and current commits. Missing or unexpected
+files, symlinks, truncation, a reverted change, stale metadata or a failed
+read block promotion. This adapter does not approve or merge. It does not
+certify cross-project holdouts; global changes need an additional trusted gate.
 
 `monitor({version,metrics,criticalRegressions,evidenceComplete})` rolls back a
 regression to the parent and recomputes quality, cost-efficiency and latency
