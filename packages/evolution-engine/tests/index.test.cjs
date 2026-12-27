@@ -117,6 +117,8 @@ test("samples gates three times and quarantines a flaky scenario", async () => {
   const baseline = await e.evaluate(candidateId, { baseline: true });
   assert.equal(baseline.result.passed, true);
   assert.equal(baseline.result.quarantinedFlaky, true);
+  assert.equal(e.stabilityTasks.length,1);
+  await rejectsPromotion(e,candidateId);
 });
 
 test("tracks Pareto pointers and blocks cost or latency regressions", async () => {
@@ -136,11 +138,77 @@ test("tracks Pareto pointers and blocks cost or latency regressions", async () =
   await assert.rejects(() => e.promote(second.candidateId), /PROMOTION_GATE_FAILED/);
 });
 
-test("high risk changes require an approved candidate PR", async () => {
-  const e = new EvolutionEngine({ ...gates, promotionGate: { mode: "candidate-pr" } });
-  const candidate = e.propose({ behavior: { files: ["AGENTS.md"] }, metrics });
+test("high risk changes require an independently confirmed merged PR for this exact candidate", async () => {
+  let receipt,submitted=0;
+  const url="https://github.com/example/repo/pull/1";
+  const e = new EvolutionEngine({ ...gates, promotionGate: {
+    submit:async(candidate,report)=>{submitted++;assert.equal(report.digest,candidate.digest);return {url};},
+    verify:async u=>{assert.equal(u,url);return receipt;}
+  } });
+  const candidate = e.propose({ behavior: { files: ["AGENTS.md"] }, metrics, risk:"low" });
   await e.evaluate(candidate.candidateId);
   await assert.rejects(() => e.promote(candidate.candidateId), /CANDIDATE_PR_APPROVAL_REQUIRED/);
-  const promoted = await e.promote(candidate.candidateId, { version: "reviewed", candidatePr: { approved: true, url: "https://github.com/example/repo/pull/1" } });
+  await assert.rejects(() => e.promote(candidate.candidateId,{candidatePr:{approved:true,url}}),/CANDIDATE_PR_APPROVAL_REQUIRED/);
+  receipt={approved:true,merged:true,digest:"wrong"};
+  await assert.rejects(() => e.promote(candidate.candidateId), /CANDIDATE_PR_APPROVAL_REQUIRED/);
+  receipt.digest=candidate.digest;
+  const promoted = await e.promote(candidate.candidateId, { version: "reviewed" });
+  assert.equal(submitted,1);
   assert.equal(promoted.status, "promoted");
+});
+
+test("Pareto winners survive restart, regression auto-rollback restores prior winners",async t=>{
+  const stateRoot=fs.mkdtempSync(path.join(os.tmpdir(),"lf-pareto-"));
+  t.after(()=>fs.rmSync(stateRoot,{recursive:true,force:true}));
+  const engine=new EvolutionEngine({...gates,stateRoot,baselineMetrics:{quality:0.9},sampleCount:1});
+  for (const [version,quality,cost,latency] of [["v1",0.9,1,7],["v2",1,5,3]]) {
+    const {candidateId}=engine.propose({metrics:{quality,cost,latency,resource:1}});
+    const {result}=await engine.evaluate(candidateId);
+    assert.equal(result.sampleCount,3);
+    await engine.promote(candidateId,{version});
+  }
+  const next=new EvolutionEngine({...gates,stateRoot,baselineMetrics:{quality:0.9}});
+  assert.equal(next.pareto["best-quality"].version,"v2");
+  assert.equal(next.pareto["best-cost-efficiency"].version,"v1");
+  assert.equal(next.pareto["best-latency"].version,"v2");
+  assert.deepEqual(next.monitor({version:"v2",metrics:{...metrics,quality:0.85}}),
+    {rolledBack:true,reason:"QUALITY_REGRESSION",activeVersion:"v1"});
+  assert.equal(next.pareto["best-quality"].version,"v1");
+  assert.throws(()=>next.propose({behavior:{files:["packages/verifier/src/index.js"]}}),/PROTECTED_EVOLUTION_TARGET/);
+});
+
+test("operator corpora are pinned, disjoint, frozen and not included in public archives",async t=>{
+  const {createCorpusGates,hash}=require("../dist");
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"lf-corpus-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  function corpus(id,input,expected) {
+    const file=path.join(dir,id+".json"),raw=JSON.stringify([{id,input,expected}]);
+    fs.writeFileSync(file,raw);
+    return {file,sha256:hash(raw)};
+  }
+  const source={replay:corpus("primary","fix",true),holdout:corpus("hidden","unpublished",false),
+    mutation:corpus("mutation","wrong",false),runCase:(behavior,input)=>behavior.match===input};
+  assert.throws(()=>createCorpusGates({...source,holdout:source.replay}),/CORPUS_OVERLAP/);
+  const engine=new EvolutionEngine({...gates,...createCorpusGates(source)});
+  fs.writeFileSync(source.holdout.file,"[]");
+  assert.throws(()=>createCorpusGates(source),/CORPUS_TAMPERED/);
+  const {candidateId}=engine.propose({behavior:{match:"fix"},metrics});
+  assert.equal((await engine.evaluate(candidateId)).result.passed,true);
+  assert.ok(!JSON.stringify(engine.archive()).includes("unpublished"));
+});
+
+test("a cycle links observations to candidates and retains rejection reasons after owned TTL cleanup",async()=>{
+  const engine=new EvolutionEngine({...gates,hiddenHoldout:fail,disposeOwned:({digest})=>({digest,released:true})});
+  const {candidate,result}=await engine.cycle({
+    event:{selector:"stable"},extractor:record=>record.event,
+    propose:behavior=>({behavior,metrics}),promote:true,
+  });
+  assert.equal(candidate.source,engine.history[0].id);
+  assert.equal(result.reason,"HIDDEN_HOLDOUT_FAILED");
+  assert.deepEqual(engine.prune({keep:0}).deleted,[]);
+  assert.deepEqual((await engine.collectExpired({ttlMs:50000})).released,[]);
+  assert.deepEqual((await engine.collectExpired({ttlMs:0})).released,[candidate.candidateId]);
+  assert.deepEqual((await engine.collectExpired({ttlMs:0})).released,[]);
+  assert.deepEqual(engine.prune({keep:0}).deleted,[candidate.candidateId]);
+  assert.equal(engine.history.at(-1).reason,"HIDDEN_HOLDOUT_FAILED");
 });

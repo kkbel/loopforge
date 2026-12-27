@@ -53,3 +53,34 @@ test("mutations cannot carry stale verification and provenance onto new content"
   assert.equal(engine.record({ ...base, content, provenance: { run: 3 } }).verified, false);
   assert.equal(engine.query().length, 1);
 });
+
+test("a clean client process reads only verified project advice; retries and conflicts do not erase it",t=>{
+  const fs=require("node:fs"),path=require("node:path"),os=require("node:os");
+  const {execFileSync}=require("node:child_process");
+  const stateRoot=fs.mkdtempSync(path.join(os.tmpdir(),"lf-memory-"));
+  let now=10;
+  const e=new MemoryEngine({stateRoot,now:()=>now,halfLifeMs:100});
+  t.after(()=>{e.close();fs.rmSync(stateRoot,{recursive:true,force:true});});
+  const namespace={scope:"project",projectId:"p",productId:"h5"};
+  const incident={...namespace,condition:"auth",rootCause:"missing context",recommendation:"bootstrap",
+    reproductionScenario:"empty session",verified:true,provenance:{source:"codex",version:"v1",artifactDigest:"a".repeat(64)}};
+  const first=e.learn(incident);
+  assert.equal(e.learn(incident).revision,first.revision);
+  assert.deepEqual(first.candidates.map(x=>x.kind),["candidate_test"]);
+  const repeated=e.learn({...incident,provenance:{...incident.provenance,artifactDigest:"b".repeat(64)}});
+  assert.deepEqual(repeated.candidates.map(x=>x.kind),["candidate_test","skill","tool"]);
+  assert.equal(e.learn({...incident,rootCause:"different"}).verified,false);
+  assert.throws(()=>e.record({...namespace,content:"Authorization: bearer magic"}),/MEMORY_CONTAINS_SECRET/);
+  assert.throws(()=>e.learn({...incident,scope:"global"}),/INVALID_GLOBAL_NAMESPACE/);
+  assert.throws(()=>e.handoff({scope:"project",projectId:"p"}),/MEMORY_NAMESPACE_REQUIRED/);
+  const child=`const {MemoryEngine}=require(process.argv[1]);
+    const e=new MemoryEngine({stateRoot:process.argv[2],now:()=>10});
+    process.stdout.write(JSON.stringify(e.handoff(JSON.parse(process.argv[3]))));e.close()`;
+  const read=ns=>JSON.parse(execFileSync(process.execPath,["-e",child,require.resolve("../dist"),stateRoot,JSON.stringify(ns)],{stdio:"pipe"}));
+  assert.deepEqual(read(namespace).map(x=>x.id),[first.id]);
+  assert.deepEqual(read({...namespace,productId:"other"}),[]);
+  assert.deepEqual(read({scope:"global"}),[]);
+  now+=600;
+  assert.equal(e.expire().length,2);
+  assert.equal(e.handoff(namespace,{minimumConfidence:0}).length,0);
+});

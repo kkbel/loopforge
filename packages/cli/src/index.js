@@ -4,10 +4,11 @@ const path = require('node:path');
 const project = require('@loopforge/project-adapters');
 const packs = require('@loopforge/client-packs');
 const mcp = require('@loopforge/mcp-server');
-const { ResourceManager } = require('@loopforge/resource-manager');
+const { ResourceManager, gitWorktreeIdentity } = require('@loopforge/resource-manager');
 const { Orchestrator, classifyFailure } = require('@loopforge/orchestrator');
 const { Verifier, sha256 } = require('@loopforge/verifier');
 const { EvolutionEngine } = require('@loopforge/evolution-engine');
+const { miniGate, validateBuilds } = require('./compile-gate');
 const fs = require('node:fs/promises');
 const state = require('./state');
 const { resolvePaths, checkPaths, ensureLayout, runPath, writeRun, readRun, appendJournal, listRuns, environmentSafety, error } = state;
@@ -50,19 +51,85 @@ async function bootstrap(paths, options) {
   return run;
 }
 function tools(options) {
-  const route = (command, extra = {}) => (input, {signal}) => commandResult(command, {
-    ...options, run:input.runId, task:input.taskId, scenario:input.scenario, signal, ...extra,
-  });
+  const route = (command, extra = {}) => async (input, {signal,correlationId}) => {
+    const result = await commandResult(command, {
+      ...options, run:input.runId, task:input.taskId, scenario:input.scenario, productId:input.productId ?? options.productId,
+      artifactPath:input.artifactPath,offset:input.offset,limit:input.limit, ownedOnly:input.ownedOnly===true,
+      mcpRequest:true,signal, ...extra,
+    });
+    if (command !== 'doctor' || result.ok) {
+      await appendJournal(resolvePaths(options),{event:'mcp',command,correlationId,
+        runId:result.run?.runId ?? result.runId ?? input.runId,ok:result.ok !== false});
+    }
+    return result;
+  };
   return mcp.createToolRegistry({
     harness_init:route('init'), harness_detect:route('detect'), harness_doctor:route('doctor'),
     harness_bootstrap:route('bootstrap'), harness_collect_evidence:route('handoff'),
+    harness_ensure_h5_session:route('ensure-h5-session'), harness_build_surface:route('build-surface'),
     harness_read_artifact:route('read-artifact'),
-    harness_gc_plan:route('gc'), harness_gc_apply:route('gc',{apply:true,ownedOnly:true}),
+    harness_gc_plan:route('gc',{apply:false}), harness_gc_apply:route('gc',{apply:true}),
     harness_worktree_status:route('worktree',{_:['status']}),
     harness_run_scenario:route('run'), harness_resume_run:route('resume'), harness_finalize:route('finalize'),
     harness_classify_failure:input=>classifyFailure(input),
     harness_evolution_status:route('evolve',{_:['status']}),
-  });
+  }, {saveArtifact:async (redacted,{signal})=>{
+    const paths=resolvePaths(options);
+    checkPaths(paths);
+    const content=JSON.stringify(redacted);
+    const folder=path.join(paths.artifactRoot,'mcp');
+    await fs.mkdir(folder,{recursive:true,mode:0o700});
+    if (state.canonical(folder)!==state.canonical(paths.artifactRoot)+'/mcp') throw error('INVALID_ARTIFACT_PATH');
+    const relative=`mcp/${randomUUID()}.json`;
+    await fs.writeFile(path.join(paths.artifactRoot,relative),content,{mode:0o600,flag:'wx',signal});
+    return relative;
+  }});
+}
+
+async function namespace(paths, productId = 'default') {
+  const repositoryRoot = state.canonical(paths.repoRoot);
+  const gitDir = path.join(repositoryRoot,'.git');
+  const marker = await fs.stat(gitDir).catch(e=>{if(e.code!=='ENOENT') throw e;});
+  if (gitWorktreeIdentity && (marker?.isFile() || (marker?.isDirectory() && (await fs.readdir(gitDir)).length))) {
+    const {repoId,worktreeId} = await gitWorktreeIdentity(repositoryRoot);
+    return {repositoryRoot,repoId,worktreeId,productId};
+  }
+  return {repositoryRoot,repoId:sha256(repositoryRoot),worktreeId:sha256(`${repositoryRoot}\0${productId}`),productId};
+}
+function resources(paths, adapter = {}) {
+  return new ResourceManager({...paths,...adapter.quotas,physical:true,repositoryRoot:paths.repoRoot,
+    provider:adapter.resourceProvider, inspectSafety:adapter.inspectSafety});
+}
+
+// Hooks receive only the operator's configuration and a scoped lease. Do not
+// forward their raw results: session state and build output can contain secrets.
+async function surface(command,paths,options) {
+  const adapter = operatorModule(paths);
+  const login = command === 'ensure-h5-session';
+  const hook = login ? adapter.ensureSession : adapter.buildSurface;
+  if (typeof hook !== 'function') throw error('HANDLER_MISSING');
+  const run = options.run ? await readRun(paths,options.run) : await bootstrap(paths,options);
+  if (run.finalized) throw error('RUN_FINALIZED');
+  if (options.productId && options.productId !== run.productId) throw error('PRODUCT_MISMATCH');
+  const scope = await namespace(paths,run.productId);
+  const manager = resources(paths,adapter);
+  const identity = {...scope,runId:run.runId,workerId:'surface'};
+  const lease = await manager.acquire({identity,kinds:adapter.surfaceKinds?.length ? adapter.surfaceKinds : ['port'],
+    metadata:{lockKey:`run:${run.runId}`,writer:!login}});
+  try {
+    if ((await readRun(paths,run.runId)).finalized) throw error('RUN_FINALIZED');
+    options.signal?.throwIfAborted();
+    const result = await hook({...identity,repoRoot:paths.repoRoot,scenario:run.scenario,
+      signal:options.signal,allocations:lease.allocations});
+    if (result?.ok !== true) throw error(login?'AUTH_LOGIN_FAILED':'BUILD_FAILED');
+    const receipt = {command,ok:true,runId:run.runId,productId:run.productId};
+    if (!login && (adapter.miniProducts || result.targets)) {
+      receipt.builds=await validateBuilds(result,adapter,run.productId,result.sourceSha);
+    }
+    if (!login && /^[a-f0-9]{64}$/.test(result.artifactSha)) receipt.artifactSha = result.artifactSha;
+    await appendJournal(paths,{event:command,...receipt});
+    return receipt;
+  } finally { await manager.release(lease.leaseId); }
 }
 // Only the operator can select executable code and verifier policy. Neither
 // scenario JSON nor tool arguments may choose a module, key, or manifest pin.
@@ -83,39 +150,89 @@ async function execute(command,paths,options) {
   if (command === 'resume' && !options.run) throw error('INVALID_RUN_ID');
   const checkpoint = options.run ? await readRun(paths,options.run) : await bootstrap(paths,options);
   if (checkpoint.finalized) throw error('RUN_FINALIZED');
+  if (options.productId && options.productId !== checkpoint.productId) throw error('PRODUCT_MISMATCH');
   if (options.scenario && checkpoint.scenario && checkpoint.scenario !== options.scenario) throw error('SCENARIO_MISMATCH');
+  const revision = JSON.stringify(checkpoint);
   checkpoint.scenario ??= options.scenario ?? null;
   const trustRoot = process.env.LOOPFORGE_TRUST_ROOT;
   const manifestSha = process.env.LOOPFORGE_VERIFIER_MANIFEST_SHA;
   const verifier = trustRoot && manifestSha ? new Verifier({...paths,trustRoot,manifestSha}) : undefined;
   const adapter = operatorModule(paths);
-  const runner = typeof adapter.run === 'function' ? context => adapter.run({...context,repoRoot:paths.repoRoot,artifactRoot:paths.artifactRoot,
-    productId:checkpoint.productId || options.productId || 'default',
-    env:{HARNESS_RUN_ID:context.runId,HARNESS_WORKTREE_ID:context.worktreeId}}) : undefined;
+  const runner = typeof adapter.run === 'function' ? async context => {
+    const request={...context,repoRoot:context.repoRoot ?? paths.repoRoot,artifactRoot:paths.artifactRoot,
+      productId:checkpoint.productId || options.productId || 'default',
+      env:{HARNESS_RUN_ID:context.runId,HARNESS_WORKTREE_ID:context.worktreeId}};
+    const result=await adapter.run(request);
+    if (result && !result.errorCode && result.ok!==false) {
+      const builds=await miniGate(adapter,request,result);
+      if (builds) await appendJournal(paths,{event:'mini-build-verified',runId:context.runId,builds});
+    }
+    return result;
+  } : undefined;
   const cleanContextRunner = typeof adapter.cleanContext === 'function'
-    ? context => adapter.cleanContext({...context,repoRoot:paths.repoRoot,artifactRoot:paths.artifactRoot,
+    ? context => adapter.cleanContext({...context,repoRoot:context.repoRoot ?? paths.repoRoot,artifactRoot:paths.artifactRoot,
       env:{HARNESS_RUN_ID:context.runId,HARNESS_WORKTREE_ID:context.worktreeId}})
     : undefined;
-  const manager = new ResourceManager(paths);
+  const manager = resources(paths,adapter);
   const orchestrator = new Orchestrator({
-    runner, cleanContextRunner, verifier, resourceManager:manager, maxIterations,
+    runner, cleanContextRunner, verifier, resourceManager:manager, maxIterations, repair:adapter.repair,budget:adapter.budget,
     checkpoint:async run => {
       await writeRun(paths,run);
       await appendJournal(paths,{event:run.state,runId:run.runId,iteration:run.iteration,finalized:run.finalized});
     },
   });
   const productId = checkpoint.productId || options.productId || 'default';
-  const worktreeId = sha256(`${state.normalizeCanonical(checkpoint.repoRoot)}\0${productId}`);
+  const {repoId,worktreeId} = await namespace(paths,productId);
   const input = {
-    checkpoint, runId:checkpoint.runId, repoId:sha256(state.normalizeCanonical(checkpoint.repoRoot)), productId, worktreeId, signal:options.signal,
-    resourceKinds:adapter.resourceKinds ?? [], pauseBeforeVerdict:options.pauseBeforeVerdict,
+    checkpoint, runId:checkpoint.runId, repoId, productId, worktreeId, signal:options.signal,
+    resourceKinds:adapter.resourceKinds?.length ? adapter.resourceKinds : ['port'], pauseBeforeVerdict:options.pauseBeforeVerdict,
+    validateCheckpoint:async () => {
+      if (JSON.stringify(await readRun(paths,checkpoint.runId)) !== revision) throw error('CHECKPOINT_CHANGED');
+    },
     finalVerification:options.finalVerification,
-    resourceMetadata:{lockKey:`run:${checkpoint.runId}`},
+    resourceMetadata:{lockKey:`run:${checkpoint.runId}`,writer:Boolean(adapter.repair || adapter.writer)},
   };
   const run = command === 'resume' ? await orchestrator.resume(checkpoint.runId,input) : await orchestrator[command](input);
   const ok = run.finalized && run.result?.verdict?.verdict === 'pass' && run.result.verdict.signed === true;
   const exitCode = ok ? 0 : !run.finalized ? 130 : run.state === 'stop_with_unavailable' ? 2 : 1;
   return {command,ok,exitCode,run};
+}
+async function finalize(paths,options) {
+  if (Boolean(options.run) === Boolean(options.worktree)) throw error('INVALID_ARGUMENT');
+  const manager = resources(paths,operatorModule(paths));
+  const finish = async snapshot => {
+    if (options.productId && options.productId !== snapshot.productId) throw error('PRODUCT_MISMATCH');
+    if (snapshot.finalized) return snapshot;
+    const scope = await namespace(paths,snapshot.productId);
+    const guard = await manager.acquire({
+      identity:{...scope,runId:snapshot.runId,workerId:'finalizer'},kinds:['port'],
+      metadata:{lockKey:`run:${snapshot.runId}`},
+    });
+    try {
+      const run = await readRun(paths,snapshot.runId);
+      if (run.finalized) return run;
+      if (run.productId !== snapshot.productId) throw error('PRODUCT_MISMATCH');
+      delete run.pending;
+      Object.assign(run,{finalized:true,state:'finalize',finalizedAt:new Date().toISOString(),errorCode:'CANCELLED'});
+      await writeRun(paths,run);
+      await appendJournal(paths,{event:'finalize',runId:run.runId});
+      return run;
+    } finally { await manager.release(guard.leaseId); }
+  };
+  if (options.run) return {command:'finalize',run:await finish(await readRun(paths,options.run))};
+  const {worktreeId} = await namespace(paths,options.productId);
+  if (options.worktree !== worktreeId) throw error('WORKTREE_MISMATCH');
+  const finalized = [], busy = [];
+  for (const run of await listRuns(paths)) {
+    if (run.finalized || (options.productId && run.productId !== options.productId)) continue;
+    if ((await namespace(paths,run.productId)).worktreeId !== worktreeId) continue;
+    try { await finish(run); finalized.push(run.runId); }
+    catch (cause) {
+      if (cause.code !== 'LOCK_HELD') throw cause;
+      busy.push(run.runId);
+    }
+  }
+  return {command:'finalize',worktreeId,finalized,busy,ok:!busy.length,...(busy.length && {errorCode:'LOCK_HELD'})};
 }
 async function commandResult(command, options = {}) {
   const paths = resolvePaths(options);
@@ -124,6 +241,7 @@ async function commandResult(command, options = {}) {
   if (command === 'doctor') return doctor(options);
   checkPaths(paths);
   if (options.run !== undefined) runPath(paths, options.run);
+  if (command === 'ensure-h5-session' || command === 'build-surface') return surface(command,paths,options);
   if (command === 'init' || command === 'install-skill') {
     const file = path.join(paths.repoRoot,'.mcp.json');
     const config = { command:process.execPath, prefix:[__filename] };
@@ -139,22 +257,22 @@ async function commandResult(command, options = {}) {
     const subcommand = options._?.[0] || 'status';
     const config = subcommand === 'evaluate' ? operatorModule(paths).evaluation : {};
     const engine = new EvolutionEngine({...config,stateRoot:paths.stateRoot});
-    if (subcommand === 'status') return {command,subcommand,result:{candidates:engine.archive(),activeVersion:engine.activeVersion}};
+    if (subcommand === 'status') return {command,subcommand,result:{candidates:engine.archive(),activeVersion:engine.activeVersion,pareto:engine.pareto,stabilityTasks:engine.stabilityTasks}};
     if (subcommand !== 'evaluate' || !options.candidate) throw error('INVALID_ARGUMENT');
     const {result} = await engine.evaluate(options.candidate);
     return {command,subcommand,result,ok:result.passed,errorCode:result.reason};
   }
   if (command === 'gc') {
     if (options.apply && !options.ownedOnly) throw error('OWNED_ONLY_REQUIRED');
-    const manager = new ResourceManager(paths);
+    const manager = resources(paths, operatorModule(paths));
     const plan = await manager.gcPlan();
     if (!options.apply) return {command,plan};
     return {command,plan,result:await manager.gcApply(plan)};
   }
   if (command === 'worktree') {
     const action = options._?.[0] || 'status';
-    const repositoryRoot = state.canonical(paths.repoRoot);
-    const worktreeId = require('node:crypto').createHash('sha256').update(`${state.normalizeCanonical(repositoryRoot)}\0${options.productId || 'default'}`).digest('hex');
+    if (action === 'handoff' || action === 'finalize') return commandResult(action,{...options,_:[]});
+    const {repositoryRoot,worktreeId,repoId} = await namespace(paths,options.productId);
     const file = path.join(paths.stateRoot,`worktree-${worktreeId}.json`);
     if (action === 'register') {
       await ensureLayout(paths);
@@ -162,7 +280,7 @@ async function commandResult(command, options = {}) {
         .catch(e => { if (e.code !== 'EEXIST') throw e; });
     } else if (action !== 'status') throw error('INVALID_ARGUMENT');
     const registered = await fs.access(file).then(()=>true,()=>false);
-    return {command,action,worktree:{repositoryRoot,worktreeId,registered}};
+    return {command,action,worktree:{repositoryRoot,repoId,worktreeId,registered}};
   }
   if (command === 'journal') {
     await appendJournal(paths, { event:options._?.[0] || 'manual' });
@@ -170,24 +288,7 @@ async function commandResult(command, options = {}) {
   }
   if (command === 'bootstrap') return { command, run:await bootstrap(paths, options) };
   if (['run','loop','resume'].includes(command)) return execute(command,paths,options);
-  if (command === 'finalize') {
-    const run = await readRun(paths,options.run);
-    if (!run.finalized) {
-      const manager = new ResourceManager(paths);
-      if (run.leaseId) {
-        const lease = await manager.get(run.leaseId);
-        if (lease.identity.runId !== run.runId || lease.identity.worktreeId !== sha256(run.repoRoot)) throw error('LEASE_MISMATCH');
-        if (lease.state === 'active') await manager.release(run.leaseId);
-      }
-      run.finalized = true;
-      run.state = 'finalize';
-      run.finalizedAt = new Date().toISOString();
-      run.errorCode = 'CANCELLED';
-      await writeRun(paths,run);
-      await appendJournal(paths,{event:'finalize',runId:run.runId});
-    }
-    return {command,run};
-  }
+  if (command === 'finalize') return finalize(paths,options);
   if (command === 'status') return { command, paths, runs:await listRuns(paths), doctor:await doctor(options) };
   if (command === 'handoff') return { command, run:await readRun(paths, options.run), next:'resume' };
   if (command === 'read-artifact') {
@@ -197,10 +298,24 @@ async function commandResult(command, options = {}) {
     }
     const root = state.canonical(paths.artifactRoot);
     const file = state.canonical(path.resolve(paths.artifactRoot, options.artifactPath));
-    if (!state.isWithin(root, file) || !file.startsWith(`${root}${path.sep}`)) throw error('INVALID_ARTIFACT_PATH');
-    const content = await fs.readFile(file, 'utf8');
-    const offset = Number(options.offset ?? 0), limit = Math.min(Number(options.limit), 4096);
-    return { command, artifactPath: path.relative(root, file).replaceAll(path.sep, '/'), offset, limit, content:content.slice(offset, offset + limit), truncated:offset + limit < content.length };
+    if (!state.isWithin(root, file) || file === root) throw error('INVALID_ARTIFACT_PATH');
+    if (options.mcpRequest && (!/^mcp\/[0-9a-f-]{36}\.json$/.test(options.artifactPath) ||
+        file!==`${root}/${options.artifactPath}`)) throw error('INVALID_ARTIFACT_PATH');
+    const offset = Number(options.offset ?? 0), limit = Math.min(Number(options.limit), options.mcpRequest ? 512 : 4096);
+    if (!Number.isSafeInteger(offset)) throw error('INVALID_ARGUMENT');
+    const handle = await fs.open(file,'r');
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.nlink!==1) throw error('INVALID_ARTIFACT_PATH');
+      const {size}=stat;
+      const bytes = Buffer.alloc(limit);
+      const {bytesRead} = await handle.read(bytes,0,limit,offset);
+      // Byte offsets; never return half a UTF-8 character.
+      const content = new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(0,bytesRead), {stream:offset+bytesRead<size});
+      if (!content && offset < size) throw error('ARTIFACT_LIMIT_TOO_SMALL');
+      const nextOffset = offset + Buffer.byteLength(content);
+      return {command,artifactPath:path.relative(root,file).replaceAll(path.sep,'/'),offset,limit,content,nextOffset,truncated:nextOffset<size};
+    } finally { await handle.close(); }
   }
   return null;
 }

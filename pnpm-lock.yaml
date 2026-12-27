@@ -194,6 +194,9 @@ importers:
       '@loopforge/mcp-server':
         specifier: workspace:*
         version: link:../mcp-server
+      '@loopforge/mini-program-runner':
+        specifier: workspace:*
+        version: link:../mini-program-runner
       '@loopforge/orchestrator':
         specifier: workspace:*
         version: link:../orchestrator
@@ -238,7 +241,11 @@ importers:
         specifier: workspace:*
         version: link:../resource-manager
 
-  packages/project-adapters: {}
+  packages/project-adapters:
+    dependencies:
+      '@loopforge/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/release: {}
 
@@ -273,7 +280,11 @@ importers:
 
   packages/verifier: {}
 
-  packages/virtual-shell: {}
+  packages/virtual-shell:
+    dependencies:
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
 
   packages/web-runner: {}
 

@@ -60,4 +60,7 @@ test('three generated clients launch over stdio and hand off the same persisted 
     assert.equal(results[3].isError,true);
     assert.equal(JSON.parse(results[3].content[0].text).errorCode,'HANDLER_MISSING');
   }
+  const journal = fs.readFileSync(path.join(opts.stateRoot,'journal','events.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(journal.filter(e=>e.event==='mcp' && e.runId===runId).map(e=>e.correlationId),
+    ['trace-0','trace-1','trace-2']);
 });

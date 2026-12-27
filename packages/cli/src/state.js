@@ -41,9 +41,8 @@ function normalizeCanonical(file) {
 }
 function environmentSafety(options = {}) {
   const policyText = options.envPolicy || process.env.LOOPFORGE_ENV_POLICY_JSON;
-  if (!policyText) return { ok: true, checked: false };
   let policy;
-  try { policy = typeof policyText === 'string' ? JSON.parse(policyText) : policyText; }
+  try { policy = typeof policyText === 'string' ? JSON.parse(policyText) : policyText ?? {}; }
   catch { return { ok: false, errorCode: 'ENV_SAFETY_BLOCKED', reason: 'INVALID_ENV_POLICY' }; }
   const values = {
     DATABASE_URL: options.databaseUrl || process.env.DATABASE_URL || '',
@@ -51,20 +50,49 @@ function environmentSafety(options = {}) {
     MINIO_ENDPOINT: options.minioEndpoint || process.env.MINIO_ENDPOINT || '',
     AppID: options.appId || process.env.LOOPFORGE_APP_ID || process.env.APP_ID || '',
   };
-  const deny = [...(policy.deny || []), 'ua18', 'production', 'prod'];
+  const blocked = reason => ({ok:false,errorCode:'ENV_SAFETY_BLOCKED',reason});
+  const list = x => Array.isArray(x) && x.every(v => typeof v === 'string' && v.trim());
+  if (!policy || Array.isArray(policy) || typeof policy !== 'object' ||
+      (policy.deny !== undefined && !list(policy.deny)) ||
+      (policy.allow !== undefined && (!policy.allow || typeof policy.allow !== 'object' || Array.isArray(policy.allow) ||
+       Object.entries(policy.allow).some(([k,v])=>!Object.hasOwn(values,k) || !list(v))))) return blocked('INVALID_ENV_POLICY');
+  const deny = [...(policy.deny || []), 'ua18', 'production', 'r6acceptance_platform'];
   const allowed = policy.allow || {};
   for (const [key, value] of Object.entries(values)) {
     if (!value) continue;
-    const text = String(value).toLowerCase();
-    if (deny.some(item => text.includes(String(item).toLowerCase()))) {
+    let text;
+    try { text = decodeURIComponent(String(value)).toLowerCase(); }
+    catch { return blocked(`${key}_INVALID`); }
+    if (/(^|[^a-z0-9])prod($|[^a-z0-9])/.test(text) || deny.some(item => text.includes(String(item).toLowerCase()))) {
       return { ok: false, errorCode: 'ENV_SAFETY_BLOCKED', reason: `${key}_DENIED` };
     }
     const rules = allowed[key];
-    if (Array.isArray(rules) && rules.length && !rules.some(rule => text.includes(String(rule).toLowerCase()))) {
+    if (!rules || !rules.some(rule => {
+      if (key === 'AppID') return value === rule;
+      try {
+        const url = new URL(value), candidate = new URL(rule);
+        if (!url.hostname || url.protocol !== candidate.protocol || url.host !== candidate.host) return false;
+        if (key === 'DATABASE_URL') {
+          if (!['postgresql:', 'postgres:', 'mysql:'].includes(url.protocol)) return false;
+          // Do not let an accidentally broad allowlist select a business DB,
+          // or let connection parameters redirect a checked host or database.
+          if (!/^\/[a-z0-9_-]+$/i.test(url.pathname) ||
+              !/(?:^|[_-])(?:test|testing|lf|loopforge|e2e|fixture|sandbox)(?:[_-]|$)/i.test(url.pathname.slice(1)) ||
+              [...url.searchParams.keys()].some(k=>/^(?:host|hostaddr|port|user|dbname|database|service|options|socketpath)$/i.test(k))) {
+            return false;
+          }
+          return candidate.pathname.length > 1 && (candidate.pathname.endsWith('_*')
+            ? url.pathname.length >= candidate.pathname.length && url.pathname.startsWith(candidate.pathname.slice(0,-1))
+            : url.pathname === candidate.pathname);
+        }
+        return ['http:','https:'].includes(url.protocol) &&
+          (url.pathname === candidate.pathname || url.pathname.startsWith(candidate.pathname.replace(/\/$/, '') + '/'));
+      } catch { return false; }
+    })) {
       return { ok: false, errorCode: 'ENV_SAFETY_BLOCKED', reason: `${key}_NOT_ALLOWLISTED` };
     }
   }
-  return { ok: true, checked: true };
+  return { ok: true, checked: Boolean(policyText) };
 }
 function resolvePaths(options = {}) {
   const repoRoot = path.resolve(options.repoRoot || nearestRepositoryRoot() || process.cwd());

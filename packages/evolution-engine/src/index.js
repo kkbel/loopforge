@@ -53,19 +53,23 @@ class EvolutionEngine {
   // directly to disk. A fresh instance must run its configured gates again.
   #approved = new Set();
   #evaluating = new Set();
+  #promoting = new Set();
 
   constructor({
     frozenReplay, hiddenHoldout, mutationTest, budget = {}, stateRoot,
-    sampleCount = 3, promotionGate = {}, baselineMetrics = {},
+    sampleCount = 3, promotionGate = {}, baselineMetrics = {}, disposeOwned,
   } = {}) {
     this.frozenReplay = frozenReplay;
     this.hiddenHoldout = hiddenHoldout;
     this.mutationTest = mutationTest;
-    this.sampleCount = Number.isSafeInteger(sampleCount) && sampleCount >= 1 && sampleCount <= 9 ? sampleCount : 3;
-    this.promotionGate = Object.freeze({ mode: "auto", ...promotionGate });
+    this.sampleCount = Number.isSafeInteger(sampleCount) && sampleCount >= 3 && sampleCount <= 9 ? sampleCount : 3;
+    this.promotionGate = Object.freeze({ ...promotionGate });
+    this.disposeOwned = disposeOwned;
     this.baselineMetrics = structuredClone(baselineMetrics);
     this.pareto = { "best-quality": null, "best-cost-efficiency": null, "best-latency": null };
-    this.budget = Object.freeze({ maxCandidates: 100, maxCostDeltaPercent: 15, maxLatencyDeltaPercent: 15, ...budget });
+    this.budget = Object.freeze({ maxCandidates:100, maxCostDeltaPercent:15, maxLatencyDeltaPercent:15, epsilon:0, ...budget });
+    this.stabilityTasks = [];
+    this.stability = {};
     this.archivePath = stateRoot && path.join(stateRoot, "evolution", "candidates.json");
     this.history = [];
     this.activeVersion = null;
@@ -83,6 +87,9 @@ class EvolutionEngine {
       }
       this.history = state.history;
       this.activeVersion = state.activeVersion;
+      this.stabilityTasks = state.stabilityTasks ?? [];
+      this.stability = state.stability ?? {};
+      this._refreshPareto();
     } catch (error) {
       if (error.code !== "ENOENT") throw failure("EVOLUTION_ARCHIVE_INVALID");
     }
@@ -90,7 +97,8 @@ class EvolutionEngine {
 
   _persist() {
     if (!this.archivePath) return;
-    const state = { version: 1, candidates: this.archive(), history: this.history, activeVersion: this.activeVersion };
+    const state = { version: 1, candidates: this.archive(), history: this.history, activeVersion: this.activeVersion,
+      stabilityTasks:this.stabilityTasks,stability:this.stability };
     const temp = `${this.archivePath}.${crypto.randomUUID()}.tmp`;
     fs.mkdirSync(path.dirname(this.archivePath), { recursive: true, mode: 0o700 });
     try {
@@ -118,6 +126,9 @@ class EvolutionEngine {
     const candidateId = input.candidateId || id("candidate");
     if (this.#candidates.has(candidateId)) throw failure("EVOLUTION_CANDIDATE_EXISTS");
     const behavior = structuredClone(input.behavior || input.change || {});
+    if (/verifier|baseline[_-]?test|hidden[_-]?holdout|gc[_-]?(?:guard|safety)|permission|credential|production[_-]?access/i.test(JSON.stringify(behavior))) {
+      throw failure("PROTECTED_EVOLUTION_TARGET");
+    }
     const candidate = {
       candidateId, behavior,
       parentVersion: input.parentVersion || this.activeVersion,
@@ -126,7 +137,7 @@ class EvolutionEngine {
       createdAt: new Date().toISOString(),
       digest: hash(behavior),
       metrics: structuredClone(input.metrics ?? {}),
-      risk: input.risk || this._riskFor(behavior),
+      risk: input.risk === "high" ? "high" : this._riskFor(behavior),
       evaluations: [],
     };
     this.#candidates.set(candidateId, candidate);
@@ -136,7 +147,7 @@ class EvolutionEngine {
 
   _riskFor(behavior) {
     const text = JSON.stringify(behavior).toLowerCase();
-    return /agents\.md|skill|mcp|cli|tool|global|cross.?project/.test(text) ? "high" : "low";
+    return /agents\.md|skill|mcp|\bcli\b|tool|global|cross.?project/.test(text) ? "high" : "low";
   }
 
   _pareto(metrics) {
@@ -152,6 +163,9 @@ class EvolutionEngine {
 
   _metricsFailure(metrics) {
     const base = this.baselineMetrics || {};
+    if (nonnegative(base.quality) && (!nonnegative(this.budget.epsilon) || metrics?.quality < base.quality - this.budget.epsilon)) {
+      return "QUALITY_REGRESSION";
+    }
     const checks = [
       ["cost", "maxCostDeltaPercent"],
       ["latency", "maxLatencyDeltaPercent"],
@@ -160,8 +174,8 @@ class EvolutionEngine {
       const current = Number(metrics?.[metric] ?? metrics?.[metric === "latency" ? "wallClockMs" : metric]);
       const baseline = Number(base?.[metric] ?? base?.[metric === "latency" ? "wallClockMs" : metric]);
       const limit = Number(this.budget[budgetKey]);
-      if (Number.isFinite(current) && Number.isFinite(baseline) && baseline > 0 && Number.isFinite(limit)
-        && ((current - baseline) / baseline) * 100 > limit) return `${metric.toUpperCase()}_REGRESSION`;
+      if (nonnegative(baseline) && (!nonnegative(current) || !nonnegative(limit)
+        || current * 100 > baseline * (100+limit))) return `${metric.toUpperCase()}_REGRESSION`;
     }
     return undefined;
   }
@@ -169,7 +183,8 @@ class EvolutionEngine {
   async evaluate(candidateId, input = {}) {
     const candidate = this.#candidates.get(candidateId);
     if (!candidate) throw failure("EVOLUTION_CANDIDATE_NOT_FOUND");
-    if (this.#evaluating.has(candidateId)) throw failure("EVOLUTION_EVALUATION_IN_PROGRESS");
+    if (["promoted","rolled-back"].includes(candidate.status)) throw failure("IMMUTABLE_EVOLUTION_VERSION");
+    if (this.#evaluating.has(candidateId) || this.#promoting.has(candidateId)) throw failure("EVOLUTION_EVALUATION_IN_PROGRESS");
     this.#evaluating.add(candidateId);
     this.#approved.delete(candidateId);
     try {
@@ -181,8 +196,9 @@ class EvolutionEngine {
       const criticalRegression = Boolean(input.criticalRegression || input.criticalRegressions || gates.some((gate) => gate.criticalRegression));
       const flaky = gates.find((gate) => gate.quarantined);
       const quarantineBaseline = input.baseline === true;
+      if (quarantineBaseline) this._recordStability(input.scenario ?? candidate.behavior.scenario ?? candidateId,gates);
       const blocks = (gate) => gate && !gate.passed && !(quarantineBaseline && gate.quarantined);
-      const reason = criticalRegression ? "CRITICAL_REGRESSION"
+      const reason = criticalRegression ? "CRITICAL_REGRESSION" : input.evidenceComplete === false ? "INCOMPLETE_EVIDENCE"
         : this._metricsFailure(metrics)
           || (flaky && !quarantineBaseline && "FLAKY_SCENARIO_QUARANTINED")
           || gates.find((gate) => gate.reason && !(quarantineBaseline && gate.quarantined))?.reason
@@ -195,12 +211,13 @@ class EvolutionEngine {
         pareto: this._pareto(metrics), sampleCount: this.sampleCount,
         quarantinedFlaky: quarantineBaseline && Boolean(flaky),
         evaluatedAt: new Date().toISOString(), reason,
+        baseline:quarantineBaseline,
       };
       candidate.metrics = metrics;
       candidate.evaluations.push(result);
       candidate.status = result.passed ? "evaluated" : "rejected";
       this._persist();
-      if (result.passed) this.#approved.add(candidateId);
+      if (result.passed && !quarantineBaseline) this.#approved.add(candidateId);
       return structuredClone({ candidate, result });
     } finally {
       this.#evaluating.delete(candidateId);
@@ -208,34 +225,127 @@ class EvolutionEngine {
   }
 
   async promote(candidateId, input = {}) {
+    if (this.#promoting.has(candidateId)) throw failure("EVOLUTION_PROMOTION_IN_PROGRESS");
+    this.#promoting.add(candidateId);
+    try { return await this._promote(candidateId,input); }
+    finally { this.#promoting.delete(candidateId); }
+  }
+
+  async _promote(candidateId, input) {
     const candidate = this.#candidates.get(candidateId);
     if (!candidate) throw failure("EVOLUTION_CANDIDATE_NOT_FOUND");
-    const highRisk = candidate.risk === "high";
-    const candidatePr = input.candidatePr || {};
-    if (highRisk && this.promotionGate.mode === "candidate-pr"
-      && !(candidatePr.approved === true && typeof candidatePr.url === "string" && candidatePr.url.startsWith("http"))) {
-      throw failure("CANDIDATE_PR_APPROVAL_REQUIRED");
-    }
     if (!this.#approved.has(candidateId) || candidate.status !== "evaluated" || hash(candidate.behavior) !== candidate.digest
       || budgetFailure(candidate.metrics, this.budget)) throw failure("EVOLUTION_PROMOTION_GATE_FAILED");
+    if (candidate.risk === "high" || this._riskFor(candidate.behavior) === "high") {
+      const report = {candidateId,digest:candidate.digest,rollbackPointer:candidate.parentVersion,
+        evaluation:structuredClone(candidate.evaluations.at(-1)),baselineMetrics:structuredClone(this.baselineMetrics)};
+      if (!candidate.reviewUrl && typeof this.promotionGate.submit === "function") {
+        const submission = await this.promotionGate.submit(structuredClone(candidate),report);
+        if (!/^https:\/\/[^\s]+\/pulls?\/\d+$/.test(submission?.url)) throw failure("INVALID_CANDIDATE_PR");
+        candidate.reviewUrl = submission.url;
+        this._persist();
+      }
+      const url = candidate.reviewUrl ?? input.candidatePr?.url;
+      const review = typeof this.promotionGate.verify === "function" && /^https:\/\/[^\s]+\/pulls?\/\d+$/.test(url)
+        ? await this.promotionGate.verify(url,report) : null;
+      if (!review || review.approved !== true || review.merged !== true || review.digest !== candidate.digest
+        || (/global|cross.?project/i.test(JSON.stringify(candidate.behavior)) && review.crossProjectHoldout !== true)) {
+        throw failure("CANDIDATE_PR_APPROVAL_REQUIRED");
+      }
+      candidate.reviewUrl = url;
+    }
+    if (!this.#approved.has(candidateId) || candidate.parentVersion !== this.activeVersion) throw failure("EVOLUTION_STALE_BASE");
+    const version = input.version || id("version");
+    if ([...this.#candidates.values()].some(c=>c.version === version)) throw failure("EVOLUTION_VERSION_EXISTS");
     this.#approved.delete(candidateId);
-    const version = input.version || `v${Date.now()}`;
     candidate.status = "promoted";
     candidate.version = version;
     candidate.promotedAt = new Date().toISOString();
     this.activeVersion = version;
-    const pareto = this._pareto(candidate.metrics);
-    for (const key of Object.keys(this.pareto)) {
-      const value = pareto[key];
-      if (value !== null) {
-        const previous = this.pareto[key];
-        const better = previous === null || (key === "latency" ? value < previous.value : value > previous.value);
-        if (better) this.pareto[key] = { candidateId, version, value };
-      }
-    }
+    this._refreshPareto();
     this.history.push({ type: "promote", candidateId, version, at: candidate.promotedAt });
     this._persist();
     return structuredClone(candidate);
+  }
+
+  _refreshPareto() {
+    const fields = {"best-quality":"quality","best-cost-efficiency":"costEfficiency","best-latency":"latency"};
+    for (const [key,metric] of Object.entries(fields)) {
+      this.pareto[key] = null;
+      for (const {candidateId,status,version,metrics} of this.#candidates.values()) {
+        if (status !== "promoted") continue;
+        const value = this._pareto(metrics)[metric];
+        const previous = this.pareto[key];
+        if (value !== null && (!previous || (metric==="latency" ? value < previous.value : value > previous.value))) {
+          this.pareto[key] = {candidateId,version,value};
+        }
+      }
+    }
+  }
+
+  _recordStability(scenario,gates) {
+    const key=hash(scenario);
+    const history=this.stability[key] ??= [];
+    const flakyRate=Math.max(...gates.map(g=>g.flakyRate ?? 0));
+    history.push({at:new Date().toISOString(),flakyRate});
+    if (history.length>30) history.shift();
+    if (flakyRate>0.1 && !this.stabilityTasks.some(task=>task.key===key)) {
+      this.stabilityTasks.push({key,status:"quarantined_flaky",action:"stabilize",flakyRate});
+    }
+  }
+
+  async cycle({event,extractor,propose,promote=false}={}) {
+    if (!event || typeof extractor!=="function" || typeof propose!=="function") throw failure("INVALID_EVOLUTION_CYCLE");
+    const observation=this.observe(event);
+    const [mined]=this.mine({observations:[observation],extractor});
+    const proposal=await propose(mined.insight);
+    if (!proposal?.behavior) throw failure("INVALID_EVOLUTION_PROPOSAL");
+    const {candidateId}=this.propose({...proposal,source:observation.id});
+    const evaluation=await this.evaluate(candidateId);
+    if (!promote || !evaluation.result.passed) return evaluation;
+    try {
+      return {...evaluation,candidate:await this.promote(candidateId)};
+    } catch(error) {
+      if (error.code!=="CANDIDATE_PR_APPROVAL_REQUIRED") throw error;
+      return {...evaluation,pendingReview:true,reviewUrl:this.#candidates.get(candidateId).reviewUrl};
+    }
+  }
+
+  // No path or shell command comes from candidate data. The trusted provider
+  // resolves ownership from the digest and must confirm actual disposition.
+  async collectExpired({ttlMs,now=Date.now()}={}) {
+    if (!Number.isSafeInteger(ttlMs) || ttlMs<0 || !Number.isSafeInteger(now)) throw failure("INVALID_TTL");
+    if (typeof this.disposeOwned!=="function") throw failure("DISPOSAL_NOT_CONFIGURED");
+    const released=[];
+    for (const candidate of this.#candidates.values()) {
+      const {candidateId,digest,status}=candidate;
+      const expiredAt=Date.parse(candidate.rolledBackAt ?? candidate.evaluations.at(-1)?.evaluatedAt)+ttlMs;
+      if (!["rejected","rolled-back"].includes(status) || this.#evaluating.has(candidateId)
+        || candidate.disposedAt || !Number.isFinite(expiredAt) || expiredAt>now) continue;
+      this.#evaluating.add(candidateId);
+      try {
+        const receipt=await this.disposeOwned({candidateId,digest});
+        if (receipt?.released!==true || receipt.digest!==digest) continue;
+        candidate.disposedAt=new Date(now).toISOString();
+        this.history.push({type:"dispose",candidateId,digest,at:candidate.disposedAt});
+        this._persist();
+        released.push(candidateId);
+      } finally { this.#evaluating.delete(candidateId); }
+    }
+    return {released};
+  }
+
+  // Trusted production monitoring owns the signals. A rollback restores
+  // the parent, rather than admitting a candidate that has not passed gates.
+  monitor({version,metrics,criticalRegressions=0,evidenceComplete=true}) {
+    if (!version || version!==this.activeVersion) throw failure("EVOLUTION_VERSION_NOT_FOUND");
+    const reason=criticalRegressions ? "CRITICAL_REGRESSION" : !evidenceComplete ? "INCOMPLETE_EVIDENCE"
+      : budgetFailure(metrics,this.budget) || this._metricsFailure(metrics);
+    if (!reason) return {rolledBack:false,activeVersion:version};
+    const result=this.rollback(version);
+    this.history.push({type:"automatic-rollback",version,reason,at:result.rolledBackAt});
+    this._persist();
+    return {rolledBack:true,activeVersion:this.activeVersion,reason};
   }
 
   rollback(versionOrCandidateId) {
@@ -244,6 +354,7 @@ class EvolutionEngine {
     candidate.status = "rolled-back";
     candidate.rolledBackAt = new Date().toISOString();
     this.activeVersion = candidate.parentVersion || null;
+    this._refreshPareto();
     this.history.push({ type: "rollback", candidateId: candidate.candidateId, to: this.activeVersion, at: candidate.rolledBackAt });
     this._persist();
     return structuredClone({ ...candidate, activeVersion: this.activeVersion });
@@ -251,6 +362,7 @@ class EvolutionEngine {
 
   prune({ keep = 10, before } = {}) {
     const removable = [...this.#candidates.values()].filter((candidate) => !this.#evaluating.has(candidate.candidateId)
+      && (!this.disposeOwned || candidate.disposedAt)
       && (candidate.status === "rejected" || candidate.status === "rolled-back")).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     const limit = Math.max(0, removable.length - keep);
     const deleted = [];
@@ -267,4 +379,4 @@ class EvolutionEngine {
   archive() { return structuredClone([...this.#candidates.values()]); }
 }
 
-module.exports = { CANDIDATE_STATES, EvolutionEngine, hash };
+module.exports = { CANDIDATE_STATES, EvolutionEngine, hash, ...require("./corpus") };

@@ -80,10 +80,22 @@ test('a busy lease leaves the checkpoint resumable by its owner',async t=>{
     kinds:['port'],metadata:{lockKey:'run:busy'},
   });
   assert.equal(invoke(2,'resume','--run','busy').errorCode,'LOCK_HELD');
+  assert.equal(invoke(2,'finalize','--run','busy').errorCode,'LOCK_HELD');
+  const {worktree:{worktreeId}} = invoke(0,'worktree','register');
+  invoke(0,'bootstrap','--run','idle');
+  invoke(0,'bootstrap','--run','another','--product-id','different');
+  assert.equal(invoke(2,'finalize','--worktree','foreign').errorCode,'WORKTREE_MISMATCH');
+  const batch = invoke(2,'worktree','finalize','--worktree',worktreeId);
+  assert.deepEqual(batch.busy,['busy']);
+  assert.deepEqual(batch.finalized,['idle']);
+  assert.equal(invoke(0,'worktree','handoff','--run','idle').run.errorCode,'CANCELLED');
+  assert.equal(invoke(0,'handoff','--run','another').run.finalized,false);
+  assert.equal((await manager.get(lease.leaseId)).state,'active');
   assert.equal(invoke(0,'handoff','--run','busy').run.state,'prepare');
   assert.equal(fs.existsSync(calls),false);
   await manager.release(lease.leaseId);
   assert.equal(invoke(0,'resume','--run','busy').run.result.verdict.verdict,'pass');
+  assert.deepEqual(invoke(0,'finalize','--worktree',worktreeId).finalized,[]);
 });
 test('CLI exits 2 on unavailable runs, loops and resumes and never returns a pass',async t=>{
   const {invoke,env} = await fixture(t);
