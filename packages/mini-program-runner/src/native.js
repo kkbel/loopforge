@@ -69,7 +69,7 @@ function readNetwork(output, before, build, networkPath) {
   return network;
 }
 
-function runtimeAdapter(input, build, runtime, transport) {
+function runtimeAdapter(input, build, runtime, transport, prepareSimulator) {
   const project = input.project;
   const route = input.route.replace(/^\//, "");
   const {selector} = input;
@@ -99,6 +99,17 @@ function runtimeAdapter(input, build, runtime, transport) {
       requireProbe(opened.success);
     },
     async build(_, options) {
+      // Importing a project can rewrite its public configuration. Never
+      // start a scenario on a different build or trust a new digest from it.
+      requireProbe(await digestBuild(project) === build.artifactSha);
+      if (prepareSimulator) {
+        options.signal.throwIfAborted();
+        const ready = await prepareSimulator({project, artifactSha:build.artifactSha}, options);
+        options.signal.throwIfAborted();
+        requireProbe(ready?.ok === true && !ready.simulated);
+        requireProbe(await digestBuild(project) === build.artifactSha);
+      }
+      // Startup traffic is not evidence for the requested page.
       previousNetwork = new Set(responseLines(await networkLog(options)));
       // Refreshing an uninitialized simulator can leave the DevTools welcome
       // screen in place. Compile the explicit page, including subpackage routes.
@@ -177,7 +188,8 @@ async function weChatScenario(run, input = {}, transports = {}) {
   for (const [runtime, provider] of providers) {
     if (!provider) continue;
     try {
-      const adapter = runtime.startsWith("wechat-") ? runtimeAdapter(input, build, runtime, provider) : provider;
+      const prepare = runtime === "wechat-mcp" ? transports.prepareSimulator : undefined;
+      const adapter = runtime.startsWith("wechat-") ? runtimeAdapter(input, build, runtime, provider, prepare) : provider;
       if (typeof adapter.loginStatus !== "function") continue;
       const result = await run({
         stateRoot:input.stateRoot, runId:input.runId, worktreeId:input.worktreeId,

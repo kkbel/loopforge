@@ -74,6 +74,34 @@ test("expired login before compiling stops the project and every fallback", asyn
   assert.equal(result.evidence, undefined);
 });
 
+test("import and simulator activation cannot substitute a different build or reuse startup traffic", async t => {
+  const make = setup(t);
+  for (const phase of ["import", "activate", "unchanged"]) {
+    const target = make(phase);
+    const config = path.join(target.project, "project.config.json");
+    const calls = [];
+    const result = await runWeChatScenario({...target, windowMode:"fullMode"}, {
+      callTool(name) {
+        if (name === "check_wechatide_status") return {loginExpired:false, skillVersion:"1.0"};
+        if (name === "open_project_window" && phase === "import") fs.appendFileSync(config, "\n");
+        if (name === "get_simulator_network") {
+          calls.push("snapshot");
+          return {isError:true};
+        }
+        return {success:true};
+      },
+      prepareSimulator({project}, {signal}) {
+        if (project !== target.project || signal.aborted) return {ok:false};
+        calls.push("activate");
+        if (phase === "activate") fs.appendFileSync(config, "\n");
+        return {ok:true};
+      },
+    });
+    assert.equal(result.errorCode, "UNAVAILABLE_NATIVE_PROBE");
+    assert.deepEqual(calls, phase === "import" ? [] : phase === "activate" ? ["activate"] : ["activate","snapshot"]);
+  }
+});
+
 test("MCP failure and HTTP timeout remain unavailable and native fallbacks stay ordered", async t => {
   const target = setup(t)();
   const result = await runWeChatScenario({...target, timeoutMs:20}, {

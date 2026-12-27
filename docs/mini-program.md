@@ -55,6 +55,8 @@ if (!result.ok) throw new Error(result.errorCode);
 
 冷启动时先用 `simulator_open_page` 指定目标页面与场景 1001，确认编译返回的页面一致，再 `reLaunch` 到同一路由。单独刷新可能停在开发者工具欢迎页。`windowMode` 默认为 `liteMode`，也支持 `fullMode`。请导入独立副本，避免 IDE 改写原构建缓存。首次导入如果改写了 `project.config.json`，原始包摘要失效，不能把新摘要当作原包继续验收。
 
+如果本地首次编译需要先激活模拟器，在第二个参数中与 `callTool` 一起提供受信任的 `prepareSimulator({project, artifactSha}, {signal})`。仅官方 MCP 通道调用此方法。它在导入窗口并复查登录后执行，须响应取消信号并在准备完成后返回 `{ok:true}`。只操作本次运行的独立副本。运行器在激活前后均按导入前的摘要重新检查完整构建，再记录已有网络请求，以便后续只认可本轮新增的请求。没有这个回调时直接检查导入后的构建。激活本身不能产生页面通过结果。
+
 按顺序尝试已配置的官方 MCP、`cliPath` 指定的绝对路径 `wechatide`、`callHttp`、`automator`、`uniAutomator`，每个通道至多一次。`callHttp` 采用与 `callTool` 相同的调用约定；两种 automator 由项目按 `loginStatus/health/import/build/relaunch/act/evaluate/observe` 协议注入，并在 `health` 返回对应的 `miniprogram-automator` 或 `uni-automator`。适配器须响应 `AbortSignal`。`attempts` 按顺序记录每个通道和证据等级。缺探针、超时、页面未出现或 AppID 不符返回 `UNAVAILABLE_NATIVE_PROBE`；模拟结果只能提供 `code-static`。H5、VirtualShell、API 响应和欢迎页截图均不构成小程序通过。
 
 官方工具通道读取原生页面路由、元素尺寸及 `getAccountInfoSync`，校验开发版身份，要求编译后有来自预期 API 源的新成功响应、控制台错误过滤无匹配、截图文件可读且构建摘要不变。可指定 `networkPath` 限定网络探针到单一接口路径，不带域名、查询串和通配符。旧日志和其他接口的成功响应均不能满足该要求。返回 `evidenceLevel: "mini-runtime"`、`evidence` 与其摘要。网络记录去掉查询参数、请求头和响应正文。原始截图保存在证据对象中，应交给受限的 artifact store，不直接作为 MCP 文本输出。
