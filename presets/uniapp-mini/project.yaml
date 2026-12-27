@@ -1,0 +1,10 @@
+schemaVersion: "1.0"
+projectName: "uniapp-mini"
+framework: "uni-app"
+targets:
+  h5: true
+  miniProgram: true
+  app: false
+runtime:
+  miniProgram: "wechat-mcp"
+  app: "app-placeholder"
