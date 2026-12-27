@@ -1,22 +1,23 @@
 # 补充建议实现与 M0 真实项目验收记录
 
-测试对象是一个外部 uni-app 项目的 H5 端。项目源码、环境配置、账号、截图和签名材料仅保存在本地。
+测试对象是一个外部 uni-app 项目的 H5 与双产品小程序。项目源码、环境配置、账号、截图和签名材料仅保存在本地。下方 M0 是首次登录记录，后续六场景与各阶段的实际结果见[验收矩阵](acceptance.md)。
 
 ## 补充建议对照
 
 | 建议 | 实现 | 验证与边界 |
 |---|---|---|
-| Windows canonical path、进程树回收 | `packages/cli/src/state.js`、`packages/core/src/index.ts`、`packages/project-adapters/src/index.js` | 盘符小写、POSIX 分隔符、尾斜杠归一化；子进程标记 `HARNESS_RUN_ID`/`HARNESS_WORKTREE_ID`；Windows 用 `taskkill /T /F` 退避回收，失败仍保留 quarantine 语义。 |
-| Verifier 外部基线 | `packages/verifier/src/index.js` | 支持 `baselineCommitSha` + `baselineFiles` SHA，使用 `git show` 校验冻结字节；不匹配返回 `VERIFIER_TAMPERED`。当前测试验证 Git fixture，未声称 OS 用户级隔离。 |
-| `productId` 与双端配置 | CLI、orchestrator、resource-manager、memory-engine、artifact-store、project-adapters | productId 进入 run、租约幂等、记忆和 artifact manifest 命名空间；profile 增加 backendMode/maxBackendInstances。小程序条件编译检查仍需由具体项目提供 `build:mp:<product>` 命令。 |
-| 生产/共享库熔断 | `environmentSafety` 与 CLI doctor/bootstrap/run 入口 | 支持 allow/deny policy，默认拒绝 `ua18`、`production`、`prod` 指纹并返回 `ENV_SAFETY_BLOCKED`；没有配置 policy 时不猜测环境安全，生产接入仍需提供明确白名单。 |
-| 后端隔离与 seeding | `createScenarioStateProvider` | 强制 `seedState({productId, worktreeId, fixtureName, identityId})` 和 `resetState(receipt)` 契约；没有连接具体后端数据库或自动填充业务数据。 |
-| MCP 摘要预算 | `packages/mcp-server`、CLI `harness_read_artifact` | 默认响应摘要不超过 4KB，过大返回 `ARTIFACT_BUDGET_EXCEEDED` 和指针；按 offset/limit 读取 artifact，单次最多 4096 字节。 |
-| HMR 与 Clean Context | `packages/orchestrator`、CLI `--final-verification` | H5 或显式最终验收必须提供 `cleanContextRunner`，同时返回 `cleanContext:true`、`hardReload:true` 才可进入 verifier。真实浏览器 runner 仍由 operator module 提供。 |
-| 微信单实例锁和登录预检 | `packages/mini-program-runner` | 外部 stateRoot 文件锁跨 worktree 串行；`loginStatus` 过期快速返回 `WECHAT_DEVTOOLS_LOGIN_REQUIRED`。本机微信开发者工具未提供可调用探针，未伪造微信通过。 |
-| Flaky / k=3 / Pareto | `packages/evolution-engine` | replay/holdout/mutation 默认 k=3，记录 samples/flakyRate；基线 flaky 可 quarantine；维护质量、成本效率、延迟指针，并默认限制成本/延迟增幅 15%。 |
-| Candidate PR 门 | `EvolutionEngine.promote` | 高风险 AGENTS/Skill/MCP/CLI/跨项目变更在 `promotionGate.mode='candidate-pr'` 下必须有已批准 HTTP PR URL。 |
-| M0 垂直切片 | 真实 H5、API、PostgreSQL 与 `packages/verifier` | 登录、会话恢复和退出通过；冻结证据的 `h5-runtime` 签名已验证。 |
+| 1.1 Windows 路径和回收 | CLI、`project-adapters/src/windows-job.js` | 路径归一化；真实三代进程在成功、失败、超时和取消后均退出，端口可重用。 |
+| 1.2 只读验证 | [Verifier](verifier-isolation.md) | 本地校验冻结 Git 字节和当前保护文件；独立容器只读挂载冻结策略、程序和证据，拒绝错误截图。 |
+| 1.3 产品与条件编译 | [H5](web-runner.md)、[小程序](mini-program.md) | 产品隔离覆盖会话、租约、证据、桥接与裁决；实际 Git 差异与 runner 声明取并集，公共改动需要产品、源 SHA、摘要相符的构建。 |
+| 1.4 环境熔断 | `environmentSafety` | 配置的服务需要测试白名单；拒绝共享或生产指纹、非测试库名、重定向连接参数和相似主机。未声明的外部运行方连接需自行验证。 |
+| 2.1 后端与数据复位 | [seeding](seeding.md) | 租约限制 schema、租户和身份，支持共享路由和独立实例配额。隔离 PostgreSQL 实测三次准备、三次复位，含失败路径。 |
+| 2.2 MCP 预算 | [stdio](mcp.md) | 工具响应限 4096 字节，超限返回脱敏指针。字节分页不拆 UTF-8，限制读取目录。 |
+| 2.3 HMR 与冷验收 | [运行方](web-runner.md) | H5 最终验收必须有新证据和两个确认标志，产品、源、构建和级别一致。 |
+| 2.4 微信锁和预检 | [原生探针](mini-program.md) | 共用外部锁；登录过期和探针超时分开处理。标准版游客导航有原生证据，第二产品探针不可用。 |
+| 3.1 抖动隔离 | [进化引擎](evolution.md) | 重放、留出集和变异重复采样；基线抖动隔离后生成修复任务。 |
+| 3.2 多指标选择 | `evolution-engine` | 质量、成本效率与延迟独立记录，超预算拒绝，回滚重算。 |
+| 3.3 高风险晋级 | `EvolutionEngine.promote` | 由受信任的提交与查询接口核验 PR、审核、合并状态和候选摘要。接口回归通过；没有代替维护人审批或合并。 |
+| 4 单 worktree 切片 | H5、API、PostgreSQL、Verifier | 真实登录、会话复用和退出；后续增加失效恢复、六场景签名、CLI 中断交接。 |
 
 ## H5 登录验收（2026-12-27）
 

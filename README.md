@@ -1,6 +1,6 @@
 # Loopforge
 
-Loopforge is a development harness for recording runs, coordinating test resources and checking frozen evidence. This workspace contains CLI, MCP and adapter packages. The [stage review record](docs/review-2.md) lists the tested paths and remaining integration work. Passing the local suite does not certify a browser session, a WeChat build, a native app or an installed release.
+Loopforge is a development harness for recording runs, coordinating test resources and checking frozen evidence. Start with the [stage acceptance record](docs/acceptance.md) for the difference between a local test, a browser capture, a native probe and a signed verdict. The [review history](docs/review-2.md) records the original stage commits.
 
 ## Build and test from source
 
@@ -9,6 +9,7 @@ Use Node.js 25 and pnpm 12.14.0. Build workspace dependencies before running ind
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
+pnpm typecheck
 pnpm test
 node packages/cli/dist/index.js --version
 node packages/cli/dist/index.js doctor --json
@@ -16,7 +17,7 @@ node packages/cli/dist/index.js doctor --json
 
 Run the built CLI from the target project. `init` creates a user-owned profile and managed client configurations. Resolve `MCP_CONFIG_CONFLICT` manually if an existing command differs. The generated configurations launch `mcp-server` over stdio. The tests exercise the protocol using child processes; they do not launch the three desktop clients. Unconfigured tools return `HANDLER_MISSING`.
 
-Keep `LOOPFORGE_STATE_ROOT` and `LOOPFORGE_ARTIFACT_ROOT` outside Git repositories. The default artifact store is under the external state root. `bootstrap --run demo --scenario capture` creates a checkpoint; `handoff --run demo` reads it. Use a unique run ID for each new task.
+Keep `LOOPFORGE_STATE_ROOT` and `LOOPFORGE_ARTIFACT_ROOT` outside Git repositories. The default artifact store is under the external state root. `bootstrap --run demo --scenario capture` creates a checkpoint; `handoff --run demo` reads it. Use a unique run ID for each new task. `worktree register` returns the local ID. `finalize --run demo` cancels an unfinished run; `finalize --worktree <id>` closes idle runs in that checkout and reports busy runs without releasing their locks. Add `--product-id` to scope batch cancellation to one product. These commands do not delete the checkout.
 
 ## Executing a verified run
 
@@ -24,4 +25,6 @@ Set `LOOPFORGE_RUNNER` to an absolute path to a trusted CommonJS module outside 
 
 After bootstrap, `run --run demo --pause-before-verdict` saves the capture binding. `resume --run demo` continues verification without replaying the runner. For a separate bounded run use `loop --scenario capture --max-iterations 3`. Execution exits 0 for signed success, 1 for failure, 2 for unavailable runtime or configuration errors, and 130 for a paused or cooperatively interrupted run.
 
-In-memory H5 and simulated native probes produce only `code-static` observations. App support is a placeholder. Real runtime capture, OS isolation of the signing service, evaluation datasets and production release installation require separate provisioning and acceptance. The supplementary implementation and the real `aiji_agent_saas` M0 evidence are recorded in [docs/supplement-implementation.md](docs/supplement-implementation.md).
+For H5, configure the [trusted browser runner](docs/web-runner.md), [session provider](docs/session.md) and [isolated fixtures](docs/seeding.md). Final verification requires a fresh observation from `cleanContext`. In-memory probes are `code-static`; [VirtualShell](docs/virtual-shell.md) and [WeChat](docs/mini-program.md) have distinct evidence levels. App support is a placeholder.
+
+Operator guides: [MCP transport](docs/mcp.md), [resource lifecycle](docs/resource-lifecycle.md), [isolated verification](docs/verifier-isolation.md), [repair and promotion](docs/evolution.md), [offline installation and rollback](docs/release.md).

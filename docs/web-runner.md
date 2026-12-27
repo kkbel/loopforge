@@ -1,0 +1,65 @@
+# H5 operator setup
+
+Run the CLI from the target checkout. Keep the runner, expectations and signing service under operator control. Project arguments cannot select a JavaScript module, a key or a manifest. Store state, evidence and session keys outside the checkout and never pass passwords or OTPs on the command line.
+
+## Scope and safety
+
+Set `LOOPFORGE_ENV_POLICY_JSON` in the operator environment. Example for a disposable service:
+
+```json
+{
+  "allow": {
+    "API_ORIGIN": ["http://127.0.0.1:3100"],
+    "DATABASE_URL": ["postgresql://127.0.0.1:5432/lf_test_*"],
+    "MINIO_ENDPOINT": ["http://127.0.0.1:9000"],
+    "AppID": ["demo-test"]
+  },
+  "deny": ["shared-business"]
+}
+```
+
+Every configured endpoint and `LOOPFORGE_APP_ID` (or `APP_ID`) needs a matching rule. Denials win. Hosts include the port; URL paths match at segment boundaries. Database names must contain a separate `test`, `testing`, `lf`, `loopforge`, `e2e`, `fixture` or `sandbox` component. A trailing `_*` is a database prefix, not a hostname wildcard. Include production identifiers in `deny` and expose the actual target values to the CLI before `doctor`. Unset services are not probed. Operator code that creates a connection itself must validate its resolved target too.
+
+## Ordered browser spec
+
+`@loopforge/web-runner` takes an extension-owned tab, not a debugging socket. A trusted Playwright Test fixture named `loopforge` supplies `tab`, `origin` (no trailing slash), an initialized `store`, `scope` with `productId`, `sourceSha`, `buildId`, `read(tab, scene)` and `resolveInput(ref)`. `read` supplies sanitized console, network, bridge, DOM and accessibility observations from the operator's probes. It must not read the expected values. Actual URL and screenshot come from the tab. Keep selectors and input references in the spec:
+
+```js
+const {registerExtensionSpec, runExtensionSpec} = require('@loopforge/web-runner');
+const spec = {
+  schemaVersion: '1.0', name: 'guest entry',
+  scenarios: [{
+    id: 'guest', route: '/#/home', marker: 'Sign in',
+    steps: [{action:'navigate', target:'/#/home'}, {action:'hardReload'}]
+  }]
+};
+// In a spec file, with the trusted fixture's extended test function:
+registerExtensionSpec(test, spec);
+```
+
+Use `click`, `wait` or `fill` with a `target` and `params` such as `{by:'label', inputRef:'test-user'}`. The extension must support an ignore-cache reload. For direct use, `await runExtensionSpec(options, spec)` returns a frozen binding. Set `requireHardReload:true` for a cold run. Use a new isolated context from the operator's provider; a reload alone does not clear storage. See [session reuse](session.md) and [VirtualShell](virtual-shell.md).
+
+## CLI and MCP
+
+Set `LOOPFORGE_RUNNER` to a trusted absolute CommonJS path outside the project, state and evidence roots. The module can export:
+
+| Export | Contract |
+| --- | --- |
+| `ensureSession(context)` | Provision or restore a scoped test account. Return `{ok:true}` only after validating the protected endpoint. |
+| `buildSurface(context)` | Return `{ok:true, sourceSha, targets}` for [verified mini-program builds](mini-program.md). Set `miniProducts` and a full `baselineCommit` to cover all products and committed changes. Shared or conditional changes require a matching build. An unreliable Git diff requires a build too. |
+| `run(context)` | Capture the initial suite with `runExtensionSpec`; return the binding or `{ok:false,errorCode}`. |
+| `cleanContext(context)` | Capture again in a fresh context with the same product, source and build. Return `{cleanContext:true,hardReload:true,observation}` only after the actual hard reload. The final verifier checks this new binding. |
+
+Hooks receive the run and worktree IDs, product, repository, lease allocations and cancellation signal. Set `resourceKinds` and `surfaceKinds` to request additional resources. The operator owns the browser connection and must dispose of test tabs, providers and sessions even on failure. A module that replays frozen observations tests orchestration and verification only.
+
+```sh
+loopforge doctor --json
+loopforge bootstrap --run sample --product-id demo --scenario guest
+loopforge ensure-h5-session --run sample
+loopforge build-surface --run sample
+loopforge run --run sample --pause-before-verdict
+loopforge worktree handoff --run sample
+loopforge resume --run sample
+```
+
+The pause exits 130. Pin a [reviewed manifest](../packages/verifier/README.md) matching the cold evidence before resuming. Keep a failed capture and its original policy for diagnosis; use a new run ID after correcting the cause.

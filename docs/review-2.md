@@ -1,5 +1,7 @@
 # PR 2: stage checks and rollback points
 
+Historical stage checkpoints only. See [current acceptance](acceptance.md) for subsequent integration results and remaining boundaries.
+
 Baseline: `64b3481`. The public branch keeps its original history. `feafce3` reverts the bundled change `f4ee5da` to the P0 scaffold (`bddb795` tree); the commits below reintroduce the work by stage. Each row records a **focused local pass**, not end-to-end acceptance. Counts include repeated CLI tests and must not be added together.
 
 Environment for every row: Windows, Git 2.50.1.windows.1, Node 25.2.1, pnpm 12.14.0, TypeScript 5.9.3. The package list is also the build output inventory: `packages/<name>/dist/index.js`, except `schemas` and `resource-manager` use `dist/src/index.js`. P5 additionally produces `dist/evaluate.js`; P11 includes the source presets in `presets/`. Generated output, test state, key material and logs are excluded from Git.
