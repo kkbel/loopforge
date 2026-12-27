@@ -23,11 +23,12 @@ function failed(value) {
     ['unavailable','failed','fail'].includes(value.status) || ['fail','unavailable'].includes(value.verdict);
 }
 class Orchestrator {
-  constructor({resourceManager,runner,verifier,checkpoint,maxIterations = 3} = {}) {
+  constructor({resourceManager,runner,verifier,cleanContextRunner,checkpoint,maxIterations = 3} = {}) {
     if (!Number.isSafeInteger(maxIterations) || maxIterations < 1 || maxIterations > 100) throw new Error('INVALID_BUDGET');
     this.resourceManager = resourceManager;
     this.runner = runner;
     this.verifier = verifier;
+    this.cleanContextRunner = cleanContextRunner;
     this.save = checkpoint || (async () => {});
     this.maxIterations = maxIterations;
     this.runs = new Map();
@@ -48,7 +49,8 @@ class Orchestrator {
     if (id !== run.runId || run.finalized || !['prepare','launch_runtime','verdict','retry'].includes(run.state) ||
         !Number.isSafeInteger(run.iteration) || run.iteration < 0 || !Array.isArray(run.events)) throw new Error('INVALID_CHECKPOINT');
     const kinds = input.resourceKinds || Object.keys(input.resources || {});
-    const identity = {...(input.identity || {repoId:input.repoId || 'repo',worktreeId:input.worktreeId || 'worktree',workerId:input.workerId || 'orchestrator'}),runId:id};
+    const identity = {...(input.identity || {repoId:input.repoId || 'repo',worktreeId:input.worktreeId || 'worktree',workerId:input.workerId || 'orchestrator'}),
+      productId:input.productId || input.identity?.productId || 'default',runId:id};
     const budget = run.maxIterations ?? this.maxIterations;
     if (!Number.isSafeInteger(budget) || budget < 1 || budget > 100 || run.iteration >= budget) throw new Error('INVALID_BUDGET');
     run.maxIterations = budget;
@@ -72,6 +74,19 @@ class Orchestrator {
             const observation = await this.runner({runId:id,taskId:run.taskId,scenario:run.scenario ?? input.scenario,
               iteration,signal:input.signal,allocations:lease?.allocations});
             if (failed(observation)) throw observation || {code:'RUNTIME_UNAVAILABLE'};
+            const needsCleanContext = input.finalVerification === true
+              || observation.evidenceLevel === 'h5-runtime'
+              || observation.hmr === true;
+            if (needsCleanContext) {
+              if (typeof this.cleanContextRunner !== 'function') throw {code:'CLEAN_CONTEXT_REQUIRED'};
+              const clean = await this.cleanContextRunner({
+                runId:id, taskId:run.taskId, scenario:run.scenario ?? input.scenario,
+                signal:input.signal, allocations:lease?.allocations, phase:'clean-context',
+              });
+              if (!clean || clean.ok === false || clean.cleanContext !== true || clean.hardReload !== true) {
+                throw {code:'CLEAN_CONTEXT_FAILED'};
+              }
+            }
             if (typeof this.verifier?.run !== 'function') throw {code:'VERIFIER_NOT_CONFIGURED'};
             run.pending = binding(observation);
             run.state = 'verdict';

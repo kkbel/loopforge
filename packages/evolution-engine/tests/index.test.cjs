@@ -103,3 +103,41 @@ test("rolls back and prunes rejected candidates", async () => {
   const pruned = e.prune({ keep: 0 });
   assert.ok(pruned.deleted.includes(rejected.candidateId));
 });
+
+test("samples gates three times and quarantines a flaky scenario", async () => {
+  let calls = 0;
+  const flaky = async () => ({ passed: ++calls % 2 === 0 });
+  const e = new EvolutionEngine({ frozenReplay: flaky, hiddenHoldout: pass, mutationTest: pass, budget: { minQuality: 0, maxCost: 10, maxResource: 10 } });
+  const { candidateId } = e.propose({ metrics: { quality: 1, cost: 1, resource: 1 } });
+  const { result } = await e.evaluate(candidateId);
+  assert.equal(result.sampleCount, 3);
+  assert.equal(result.replay.samples.length, 3);
+  assert.equal(result.replay.quarantined, true);
+  assert.equal(result.reason, "FLAKY_SCENARIO_QUARANTINED");
+});
+
+test("tracks Pareto pointers and blocks cost or latency regressions", async () => {
+  const e = new EvolutionEngine({
+    ...gates,
+    baselineMetrics: { cost: 100, latency: 100 },
+    budget: { ...gates.budget, maxCost: 1000, maxCostDeltaPercent: 15, maxLatencyDeltaPercent: 15 },
+  });
+  const first = e.propose({ metrics: { quality: 0.9, cost: 110, latency: 105, resource: 1 } });
+  assert.equal((await e.evaluate(first.candidateId)).result.passed, true);
+  await e.promote(first.candidateId, { version: "pareto-1" });
+  assert.equal(e.archive()[0].evaluations[0].pareto.costEfficiency > 0, true);
+  assert.equal(e.pareto["best-quality"].candidateId, first.candidateId);
+  const second = e.propose({ metrics: { quality: 1, cost: 200, latency: 100, resource: 1 } });
+  const evaluated = await e.evaluate(second.candidateId);
+  assert.equal(evaluated.result.reason, "COST_REGRESSION");
+  await assert.rejects(() => e.promote(second.candidateId), /PROMOTION_GATE_FAILED/);
+});
+
+test("high risk changes require an approved candidate PR", async () => {
+  const e = new EvolutionEngine({ ...gates, promotionGate: { mode: "candidate-pr" } });
+  const candidate = e.propose({ behavior: { files: ["AGENTS.md"] }, metrics });
+  await e.evaluate(candidate.candidateId);
+  await assert.rejects(() => e.promote(candidate.candidateId), /CANDIDATE_PR_APPROVAL_REQUIRED/);
+  const promoted = await e.promote(candidate.candidateId, { version: "reviewed", candidatePr: { approved: true, url: "https://github.com/example/repo/pull/1" } });
+  assert.equal(promoted.status, "promoted");
+});

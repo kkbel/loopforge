@@ -16,14 +16,30 @@ function budgetFailure(metrics, budget) {
   if (metrics.resource > budget.maxResource) return "RESOURCE_OVER_BUDGET";
 }
 
-async function executeGate(evaluator, candidate, input) {
+async function executeGate(evaluator, candidate, input, sampleCount = 1) {
   if (typeof evaluator !== "function") return { passed: false, reason: "EVALUATOR_NOT_CONFIGURED" };
+  const samples = [];
   try {
-    const result = await evaluator(structuredClone(candidate), structuredClone(input));
-    if (!result || typeof result.passed !== "boolean") return { passed: false, reason: "INVALID_GATE_RESULT" };
+    for (let index = 0; index < sampleCount; index += 1) {
+      const result = await evaluator(structuredClone(candidate), { ...structuredClone(input), sampleIndex: index, sampleCount });
+      if (!result || typeof result.passed !== "boolean") return { passed: false, reason: "INVALID_GATE_RESULT" };
+      samples.push({
+        passed: result.passed,
+        criticalRegression: Boolean(result.criticalRegression || result.criticalRegressions),
+      });
+    }
+    const failures = samples.filter((sample) => !sample.passed).length;
+    const flakyRate = samples.length > 1
+      ? samples.slice(1).reduce((count, sample, index) => count + (sample.passed !== samples[index].passed ? 1 : 0), 0) / (samples.length - 1)
+      : 0;
+    const passed = failures === 0;
     return {
-      passed: result.passed,
-      criticalRegression: Boolean(result.criticalRegression || result.criticalRegressions),
+      passed,
+      criticalRegression: samples.some((sample) => sample.criticalRegression),
+      samples,
+      sampleCount: samples.length,
+      flakyRate,
+      ...(flakyRate > 0.1 ? { reason: "FLAKY_SCENARIO_QUARANTINED", quarantined: true } : {}),
     };
   } catch {
     // Keep evaluator exceptions and hidden holdout data out of the public archive.
@@ -38,11 +54,18 @@ class EvolutionEngine {
   #approved = new Set();
   #evaluating = new Set();
 
-  constructor({ frozenReplay, hiddenHoldout, mutationTest, budget = {}, stateRoot } = {}) {
+  constructor({
+    frozenReplay, hiddenHoldout, mutationTest, budget = {}, stateRoot,
+    sampleCount = 3, promotionGate = {}, baselineMetrics = {},
+  } = {}) {
     this.frozenReplay = frozenReplay;
     this.hiddenHoldout = hiddenHoldout;
     this.mutationTest = mutationTest;
-    this.budget = Object.freeze({ maxCandidates: 100, ...budget });
+    this.sampleCount = Number.isSafeInteger(sampleCount) && sampleCount >= 1 && sampleCount <= 9 ? sampleCount : 3;
+    this.promotionGate = Object.freeze({ mode: "auto", ...promotionGate });
+    this.baselineMetrics = structuredClone(baselineMetrics);
+    this.pareto = { "best-quality": null, "best-cost-efficiency": null, "best-latency": null };
+    this.budget = Object.freeze({ maxCandidates: 100, maxCostDeltaPercent: 15, maxLatencyDeltaPercent: 15, ...budget });
     this.archivePath = stateRoot && path.join(stateRoot, "evolution", "candidates.json");
     this.history = [];
     this.activeVersion = null;
@@ -103,11 +126,44 @@ class EvolutionEngine {
       createdAt: new Date().toISOString(),
       digest: hash(behavior),
       metrics: structuredClone(input.metrics ?? {}),
+      risk: input.risk || this._riskFor(behavior),
       evaluations: [],
     };
     this.#candidates.set(candidateId, candidate);
     this._persist();
     return structuredClone(candidate);
+  }
+
+  _riskFor(behavior) {
+    const text = JSON.stringify(behavior).toLowerCase();
+    return /agents\.md|skill|mcp|cli|tool|global|cross.?project/.test(text) ? "high" : "low";
+  }
+
+  _pareto(metrics) {
+    const quality = Number(metrics?.quality);
+    const cost = Number(metrics?.cost);
+    const latency = Number(metrics?.latency ?? metrics?.wallClockMs);
+    return {
+      quality: Number.isFinite(quality) ? quality : null,
+      costEfficiency: Number.isFinite(quality) && Number.isFinite(cost) && cost > 0 ? quality / cost : null,
+      latency: Number.isFinite(latency) ? latency : null,
+    };
+  }
+
+  _metricsFailure(metrics) {
+    const base = this.baselineMetrics || {};
+    const checks = [
+      ["cost", "maxCostDeltaPercent"],
+      ["latency", "maxLatencyDeltaPercent"],
+    ];
+    for (const [metric, budgetKey] of checks) {
+      const current = Number(metrics?.[metric] ?? metrics?.[metric === "latency" ? "wallClockMs" : metric]);
+      const baseline = Number(base?.[metric] ?? base?.[metric === "latency" ? "wallClockMs" : metric]);
+      const limit = Number(this.budget[budgetKey]);
+      if (Number.isFinite(current) && Number.isFinite(baseline) && baseline > 0 && Number.isFinite(limit)
+        && ((current - baseline) / baseline) * 100 > limit) return `${metric.toUpperCase()}_REGRESSION`;
+    }
+    return undefined;
   }
 
   async evaluate(candidateId, input = {}) {
@@ -118,18 +174,25 @@ class EvolutionEngine {
     this.#approved.delete(candidateId);
     try {
       const metrics = structuredClone(input.metrics ?? candidate.metrics);
-      const replay = await executeGate(this.frozenReplay, candidate, input);
-      const holdout = await executeGate(this.hiddenHoldout, candidate, input);
-      const mutation = await executeGate(this.mutationTest, candidate, input);
+      const replay = await executeGate(this.frozenReplay, candidate, input, this.sampleCount);
+      const holdout = await executeGate(this.hiddenHoldout, candidate, input, this.sampleCount);
+      const mutation = await executeGate(this.mutationTest, candidate, input, this.sampleCount);
       const gates = [replay, holdout, mutation];
       const criticalRegression = Boolean(input.criticalRegression || input.criticalRegressions || gates.some((gate) => gate.criticalRegression));
+      const flaky = gates.find((gate) => gate.quarantined);
       const reason = criticalRegression ? "CRITICAL_REGRESSION"
-        : gates.find((gate) => gate.reason)?.reason
+        : this._metricsFailure(metrics)
+          || (flaky && "FLAKY_SCENARIO_QUARANTINED")
+          || gates.find((gate) => gate.reason)?.reason
           || (!replay.passed && "FROZEN_REPLAY_FAILED")
           || (!holdout.passed && "HIDDEN_HOLDOUT_FAILED")
           || (!mutation.passed && "MUTATION_TEST_FAILED")
           || budgetFailure(metrics, this.budget);
-      const result = { passed: !reason, replay, holdout, mutation, criticalRegression, metrics, evaluatedAt: new Date().toISOString(), reason };
+      const result = {
+        passed: !reason, replay, holdout, mutation, criticalRegression, metrics,
+        pareto: this._pareto(metrics), sampleCount: this.sampleCount,
+        evaluatedAt: new Date().toISOString(), reason,
+      };
       candidate.metrics = metrics;
       candidate.evaluations.push(result);
       candidate.status = result.passed ? "evaluated" : "rejected";
@@ -144,6 +207,12 @@ class EvolutionEngine {
   async promote(candidateId, input = {}) {
     const candidate = this.#candidates.get(candidateId);
     if (!candidate) throw failure("EVOLUTION_CANDIDATE_NOT_FOUND");
+    const highRisk = candidate.risk === "high";
+    const candidatePr = input.candidatePr || {};
+    if (highRisk && this.promotionGate.mode === "candidate-pr"
+      && !(candidatePr.approved === true && typeof candidatePr.url === "string" && candidatePr.url.startsWith("http"))) {
+      throw failure("CANDIDATE_PR_APPROVAL_REQUIRED");
+    }
     if (!this.#approved.has(candidateId) || candidate.status !== "evaluated" || hash(candidate.behavior) !== candidate.digest
       || budgetFailure(candidate.metrics, this.budget)) throw failure("EVOLUTION_PROMOTION_GATE_FAILED");
     this.#approved.delete(candidateId);
@@ -152,6 +221,15 @@ class EvolutionEngine {
     candidate.version = version;
     candidate.promotedAt = new Date().toISOString();
     this.activeVersion = version;
+    const pareto = this._pareto(candidate.metrics);
+    for (const key of Object.keys(this.pareto)) {
+      const value = pareto[key];
+      if (value !== null) {
+        const previous = this.pareto[key];
+        const better = previous === null || (key === "latency" ? value < previous.value : value > previous.value);
+        if (better) this.pareto[key] = { candidateId, version, value };
+      }
+    }
     this.history.push({ type: "promote", candidateId, version, at: candidate.promotedAt });
     this._persist();
     return structuredClone(candidate);

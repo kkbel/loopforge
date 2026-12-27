@@ -46,3 +46,14 @@ test('bounded retry requires explicit async verifier and releases lease',async t
   assert.equal(result.finalized,true);
   assert.equal((await resourceManager.get(result.leaseId)).state,'idle');
 });
+
+test('H5 runtime cannot receive a final verdict without clean context hard reload',async t=>{
+  const resourceManager = resources(t);
+  const verifier = {run:async()=>({verdict:'pass',signed:true,evidenceLevel:'h5-runtime'})};
+  const runner = async()=>({ok:true,evidenceLevel:'h5-runtime',sourceSha:'a',buildId:'b',artifactDigests:['c']});
+  const blocked = await new Orchestrator({runner,verifier,resourceManager}).run({finalVerification:true});
+  assert.equal(blocked.errorCode,'CLEAN_CONTEXT_REQUIRED');
+  const cleanContextRunner = async()=>({ok:true,cleanContext:true,hardReload:true});
+  const passed = await new Orchestrator({runner,verifier,cleanContextRunner,resourceManager}).run({finalVerification:true});
+  assert.equal(passed.finalized,true);
+});
