@@ -183,8 +183,23 @@ importers:
       '@loopforge/artifact-store':
         specifier: workspace:*
         version: link:../artifact-store
+      '@loopforge/client-packs':
+        specifier: workspace:*
+        version: link:../client-packs
+      '@loopforge/mcp-server':
+        specifier: workspace:*
+        version: link:../mcp-server
+      '@loopforge/project-adapters':
+        specifier: workspace:*
+        version: link:../project-adapters
+
+  packages/client-packs: {}
 
   packages/core: {}
+
+  packages/mcp-server: {}
+
+  packages/project-adapters: {}
 
   packages/schemas:
     dependencies:

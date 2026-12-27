@@ -13,6 +13,9 @@
     "test": "pnpm build && node --test tests/*.test.cjs"
   },
   "dependencies": {
-    "@loopforge/artifact-store": "workspace:*"
+    "@loopforge/artifact-store": "workspace:*",
+    "@loopforge/project-adapters": "workspace:*",
+    "@loopforge/client-packs": "workspace:*",
+    "@loopforge/mcp-server": "workspace:*"
   }
 }

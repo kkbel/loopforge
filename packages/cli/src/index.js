@@ -1,5 +1,9 @@
 #!/usr/bin/env node
 const { randomUUID } = require('node:crypto');
+const path = require('node:path');
+const project = require('@loopforge/project-adapters');
+const packs = require('@loopforge/client-packs');
+const mcp = require('@loopforge/mcp-server');
 const state = require('./state');
 const { resolvePaths, checkPaths, ensureLayout, runPath, writeRun, readRun, appendJournal, listRuns, error } = state;
 const VERSION = require('../package.json').version;
@@ -37,11 +41,31 @@ async function bootstrap(paths, options) {
   await appendJournal(paths, { event:'bootstrap', runId });
   return run;
 }
+function tools(options) {
+  const route = (command, extra = {}) => (input, {signal}) => commandResult(command, {
+    ...options, run:input.runId, task:input.taskId, scenario:input.scenario, signal, ...extra,
+  });
+  return mcp.createToolRegistry({
+    harness_init:route('init'), harness_detect:route('detect'), harness_doctor:route('doctor'),
+    harness_bootstrap:route('bootstrap'), harness_collect_evidence:route('handoff'),
+  });
+}
 async function commandResult(command, options = {}) {
   const paths = resolvePaths(options);
   if (command === 'doctor') return doctor(options);
   checkPaths(paths);
   if (options.run !== undefined) runPath(paths, options.run);
+  if (command === 'init' || command === 'install-skill') {
+    const file = path.join(paths.repoRoot,'.mcp.json');
+    const config = { command:process.execPath, prefix:[__filename] };
+    packs.mergeMcpConfig(file,{...config,dryRun:true});
+    packs.generateClientPacks(paths.repoRoot,{...config,dryRun:true});
+    const profile = command === 'init' ? project.initProfile(paths.repoRoot) : {};
+    const clients = packs.generateClientPacks(paths.repoRoot,config);
+    packs.mergeMcpConfig(file, config);
+    return {command,...profile,clients,mcpPath:file};
+  }
+  if (command === 'detect') return {command,result:project.detect(paths.repoRoot)};
   if (command === 'journal') {
     await appendJournal(paths, { event:options._?.[0] || 'manual' });
     return { command, ok:true };
@@ -59,6 +83,11 @@ async function main(argv = process.argv.slice(2)) {
   }
   try {
     const options = parseArgs(args);
+    if (command === 'mcp-server') {
+      checkPaths(resolvePaths(options));
+      await mcp.serve(tools(options));
+      return 0;
+    }
     const result = await commandResult(command, options);
     if (!result) { console.error(`Unknown command: ${command}`); return 64; }
     if (command === 'doctor' && !options.json) console.log(`${result.ok ? 'OK' : 'FAILED'} harness-rsi doctor`);
