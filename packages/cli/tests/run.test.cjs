@@ -72,6 +72,19 @@ test('a new CLI process resumes at verification without replaying the runner',as
   assert.equal(fs.readFileSync(calls,'utf8'),'x');
   assert.equal(invoke(2,'resume','--run','continuation').errorCode,'RUN_FINALIZED');
 });
+test('a busy lease leaves the checkpoint resumable by its owner',async t=>{
+  const {invoke,manager,calls} = await fixture(t);
+  invoke(0,'bootstrap','--run','busy','--scenario','capture');
+  const lease = await manager.acquire({
+    identity:{repoId:'repo',worktreeId:'wt',runId:'busy',workerId:'other'},
+    kinds:['port'],metadata:{lockKey:'run:busy'},
+  });
+  assert.equal(invoke(2,'resume','--run','busy').errorCode,'LOCK_HELD');
+  assert.equal(invoke(0,'handoff','--run','busy').run.state,'prepare');
+  assert.equal(fs.existsSync(calls),false);
+  await manager.release(lease.leaseId);
+  assert.equal(invoke(0,'resume','--run','busy').run.result.verdict.verdict,'pass');
+});
 test('CLI exits 2 on unavailable runs, loops and resumes and never returns a pass',async t=>{
   const {invoke,env} = await fixture(t);
   invoke(0,'bootstrap','--run','offline','--scenario','offline');

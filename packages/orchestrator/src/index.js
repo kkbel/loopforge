@@ -53,12 +53,13 @@ class Orchestrator {
     if (!Number.isSafeInteger(budget) || budget < 1 || budget > 100 || run.iteration >= budget) throw new Error('INVALID_BUDGET');
     run.maxIterations = budget;
     let lease;
+    // A competing resume must not finalize or replace the current owner's checkpoint.
+    if (kinds.length && this.resourceManager) {
+      lease = await this.resourceManager.acquire({identity,kinds,metadata:{...input.resourceMetadata,owner:identity.workerId},safety:input.safety});
+      run.leaseId = lease.leaseId;
+    }
     try {
-      if (kinds.length) {
-        if (!this.resourceManager) throw {code:'RESOURCES_NOT_CONFIGURED'};
-        lease = await this.resourceManager.acquire({identity,kinds,metadata:{...input.resourceMetadata,owner:identity.workerId},safety:input.safety});
-        run.leaseId = lease.leaseId;
-      }
+      if (kinds.length && !this.resourceManager) throw {code:'RESOURCES_NOT_CONFIGURED'};
       while (run.iteration < budget) {
         const iteration = run.iteration;
         let failure;
