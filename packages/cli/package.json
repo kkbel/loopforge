@@ -17,6 +17,8 @@
     "@loopforge/project-adapters": "workspace:*",
     "@loopforge/client-packs": "workspace:*",
     "@loopforge/mcp-server": "workspace:*",
+    "@loopforge/orchestrator": "workspace:*",
+    "@loopforge/verifier": "workspace:*",
     "@loopforge/resource-manager": "workspace:*"
   }
 }

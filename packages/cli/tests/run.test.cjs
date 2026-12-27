@@ -1,0 +1,83 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const crypto = require('node:crypto');
+const {spawnSync} = require('node:child_process');
+const {ArtifactStore} = require('@loopforge/artifact-store');
+const {ResourceManager} = require('@loopforge/resource-manager');
+const {createManifest,sha256,verifyVerdict} = require('@loopforge/verifier');
+
+async function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'lf-flow-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const repoRoot = path.join(root,'repo');
+  const stateRoot = path.join(root,'state');
+  const trust = path.join(root,'trust');
+  const runner = path.join(root,'fixture.cjs');
+  const calls = path.join(root,'calls');
+  fs.mkdirSync(trust);
+  fs.mkdirSync(path.join(repoRoot,'.git'),{recursive:true});
+  const artifactRoot = path.join(stateRoot,'artifacts');
+  const store = await new ArtifactStore(artifactRoot).init();
+  const binding = {sourceSha:'a'.repeat(40),buildId:'fixture',evidenceLevel:'code-static'};
+  const observed = {network:[{url:'/api',status:200}],bridge:[],dom:{title:'Home'},accessibility:{role:'main'}};
+  const {digest} = await store.put(JSON.stringify({...binding,...observed,console:[],screenshot:Buffer.from('sample').toString('base64')}));
+  const input = {...binding,artifactDigests:[digest]};
+  const manifest = createManifest({...input,expected:{...observed,visualSha:sha256('sample')}});
+  fs.writeFileSync(path.join(trust,'manifest.json'),JSON.stringify(manifest));
+  const {publicKey,privateKey} = crypto.generateKeyPairSync('ed25519');
+  fs.writeFileSync(path.join(trust,'signer.pem'),privateKey.export({type:'pkcs8',format:'pem'}),{mode:0o600});
+  fs.writeFileSync(runner,`
+    exports.resourceKinds=['port'];
+    exports.run=({scenario,iteration,allocations})=>{
+      if (!allocations.port) throw new Error('missing resource');
+      require('node:fs').appendFileSync(${JSON.stringify(calls)},'x');
+      if (scenario==='retry' && !iteration) return {errorCode:'NETWORK_CONTRACT_FAILED'};
+      if (scenario==='offline') return {ok:false,errorCode:'UNAVAILABLE_NATIVE_PROBE'};
+      return ${JSON.stringify(input)};
+    };
+  `);
+  const env = {...process.env,LOOPFORGE_STATE_ROOT:stateRoot,LOOPFORGE_ARTIFACT_ROOT:artifactRoot,
+    LOOPFORGE_TRUST_ROOT:trust, LOOPFORGE_VERIFIER_MANIFEST_SHA:manifest.manifestSha, LOOPFORGE_RUNNER:runner};
+  function invoke(code,...args) {
+    const child = spawnSync(process.execPath,[require.resolve('../dist'),...args,'--json'],{cwd:repoRoot,encoding:'utf8',env,timeout:15000});
+    assert.equal(child.status,code,child.stdout+child.stderr);
+    return JSON.parse(child.stdout);
+  }
+  return {invoke, env, calls, publicKey, object:store.objectPath(digest), manager:new ResourceManager({stateRoot})};
+}
+
+test('CLI loop retries failures, uses signed static verification, fails on tampering, releases leases',async t=>{
+  const {invoke,object,publicKey,manager} = await fixture(t);
+  const {run} = invoke(0,'loop','--scenario','retry','--max-iterations','2');
+  assert.deepEqual(run.events.map(e=>e.verdict),['fail','pass']);
+  assert.equal(verifyVerdict(run.result.verdict,publicKey),true);
+  assert.equal(run.evidenceLevel,'code-static');
+  const failed = invoke(1,'loop','--scenario','retry','--max-iterations','1');
+  assert.equal(failed.run.errorCode,'NETWORK_CONTRACT_FAILED');
+  fs.writeFileSync(object,'{}');
+  assert.equal(invoke(1,'run','--scenario','capture').run.errorCode,'VERIFIER_ARTIFACT_MISMATCH');
+  assert.equal((await manager.list()).filter(l=>l.state==='active').length,0);
+});
+test('a new CLI process resumes at verification without replaying the runner',async t=>{
+  const {invoke,calls} = await fixture(t);
+  invoke(0,'bootstrap','--run','continuation','--scenario','capture');
+  const paused = invoke(130,'run','--run','continuation','--pause-before-verdict');
+  assert.equal(paused.run.state,'verdict');
+  assert.equal(paused.run.finalized,false);
+  const done = invoke(0,'resume','--run','continuation');
+  assert.equal(done.run.finalized,true);
+  assert.equal(fs.readFileSync(calls,'utf8'),'x');
+  assert.equal(invoke(2,'resume','--run','continuation').errorCode,'RUN_FINALIZED');
+});
+test('CLI exits 2 on unavailable runs, loops and resumes and never returns a pass',async t=>{
+  const {invoke,env} = await fixture(t);
+  invoke(0,'bootstrap','--run','offline','--scenario','offline');
+  const {run} = invoke(2,'resume','--run','offline');
+  assert.equal(run.errorCode,'UNAVAILABLE_NATIVE_PROBE');
+  assert.equal(run.events.length,1);
+  delete env.LOOPFORGE_RUNNER;
+  for (const cmd of ['run','loop']) assert.equal(invoke(2,cmd).run.errorCode,'RUNTIME_NOT_CONFIGURED');
+});

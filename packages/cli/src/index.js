@@ -5,6 +5,8 @@ const project = require('@loopforge/project-adapters');
 const packs = require('@loopforge/client-packs');
 const mcp = require('@loopforge/mcp-server');
 const { ResourceManager } = require('@loopforge/resource-manager');
+const { Orchestrator, classifyFailure } = require('@loopforge/orchestrator');
+const { Verifier, sha256 } = require('@loopforge/verifier');
 const fs = require('node:fs/promises');
 const state = require('./state');
 const { resolvePaths, checkPaths, ensureLayout, runPath, writeRun, readRun, appendJournal, listRuns, error } = state;
@@ -28,7 +30,7 @@ function parseArgs(argv) {
     const item = argv[i];
     if (!item.startsWith('--')) { options._.push(item); continue; }
     const key = item.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-    if (['json','ownedOnly','plan','apply'].includes(key)) options[key] = true;
+    if (['json','ownedOnly','plan','apply','pauseBeforeVerdict'].includes(key)) options[key] = true;
     else if (argv[i+1] && !argv[i+1].startsWith('--')) options[key] = argv[++i];
     else throw error('INVALID_ARGUMENT');
   }
@@ -52,7 +54,54 @@ function tools(options) {
     harness_bootstrap:route('bootstrap'), harness_collect_evidence:route('handoff'),
     harness_gc_plan:route('gc'), harness_gc_apply:route('gc',{apply:true,ownedOnly:true}),
     harness_worktree_status:route('worktree',{_:['status']}),
+    harness_run_scenario:route('run'), harness_resume_run:route('resume'), harness_finalize:route('finalize'),
+    harness_classify_failure:input=>classifyFailure(input),
   });
+}
+// Only the operator can select executable code and verifier policy. Neither
+// scenario JSON nor tool arguments may choose a module, key, or manifest pin.
+function operatorModule(paths) {
+  const file = process.env.LOOPFORGE_RUNNER;
+  if (!file) return {};
+  if (!path.isAbsolute(file)) throw error('INVALID_RUNNER_PATH');
+  const resolved = state.canonical(file);
+  if ([paths.repoRoot,paths.stateRoot,paths.artifactRoot].some(dir=>state.isWithin(state.canonical(dir),resolved))) {
+    throw error('INVALID_RUNNER_PATH');
+  }
+  return require(resolved);
+}
+
+async function execute(command,paths,options) {
+  const maxIterations = Number(options.maxIterations ?? (command === 'loop' ? 3 : 1));
+  if (!Number.isSafeInteger(maxIterations) || maxIterations < 1 || maxIterations > 100) throw error('INVALID_BUDGET');
+  if (command === 'resume' && !options.run) throw error('INVALID_RUN_ID');
+  const checkpoint = options.run ? await readRun(paths,options.run) : await bootstrap(paths,options);
+  if (checkpoint.finalized) throw error('RUN_FINALIZED');
+  if (options.scenario && checkpoint.scenario && checkpoint.scenario !== options.scenario) throw error('SCENARIO_MISMATCH');
+  checkpoint.scenario ??= options.scenario ?? null;
+  const trustRoot = process.env.LOOPFORGE_TRUST_ROOT;
+  const manifestSha = process.env.LOOPFORGE_VERIFIER_MANIFEST_SHA;
+  const verifier = trustRoot && manifestSha ? new Verifier({...paths,trustRoot,manifestSha}) : undefined;
+  const adapter = operatorModule(paths);
+  const runner = typeof adapter.run === 'function' ? context => adapter.run({...context,repoRoot:paths.repoRoot,artifactRoot:paths.artifactRoot}) : undefined;
+  const manager = new ResourceManager(paths);
+  const orchestrator = new Orchestrator({
+    runner, verifier, resourceManager:manager, maxIterations,
+    checkpoint:async run => {
+      await writeRun(paths,run);
+      await appendJournal(paths,{event:run.state,runId:run.runId,iteration:run.iteration,finalized:run.finalized});
+    },
+  });
+  const worktreeId = sha256(checkpoint.repoRoot);
+  const input = {
+    checkpoint, runId:checkpoint.runId, repoId:worktreeId, worktreeId, signal:options.signal,
+    resourceKinds:adapter.resourceKinds ?? [], pauseBeforeVerdict:options.pauseBeforeVerdict,
+    resourceMetadata:{lockKey:`run:${checkpoint.runId}`},
+  };
+  const run = command === 'resume' ? await orchestrator.resume(checkpoint.runId,input) : await orchestrator[command](input);
+  const ok = run.finalized && run.result?.verdict?.verdict === 'pass' && run.result.verdict.signed === true;
+  const exitCode = ok ? 0 : !run.finalized ? 130 : run.state === 'stop_with_unavailable' ? 2 : 1;
+  return {command,ok,exitCode,run};
 }
 async function commandResult(command, options = {}) {
   const paths = resolvePaths(options);
@@ -95,6 +144,25 @@ async function commandResult(command, options = {}) {
     return { command, ok:true };
   }
   if (command === 'bootstrap') return { command, run:await bootstrap(paths, options) };
+  if (['run','loop','resume'].includes(command)) return execute(command,paths,options);
+  if (command === 'finalize') {
+    const run = await readRun(paths,options.run);
+    if (!run.finalized) {
+      const manager = new ResourceManager(paths);
+      if (run.leaseId) {
+        const lease = await manager.get(run.leaseId);
+        if (lease.identity.runId !== run.runId || lease.identity.worktreeId !== sha256(run.repoRoot)) throw error('LEASE_MISMATCH');
+        if (lease.state === 'active') await manager.release(run.leaseId);
+      }
+      run.finalized = true;
+      run.state = 'finalize';
+      run.finalizedAt = new Date().toISOString();
+      run.errorCode = 'CANCELLED';
+      await writeRun(paths,run);
+      await appendJournal(paths,{event:'finalize',runId:run.runId});
+    }
+    return {command,run};
+  }
   if (command === 'status') return { command, paths, runs:await listRuns(paths), doctor:await doctor(options) };
   if (command === 'handoff') return { command, run:await readRun(paths, options.run), next:'resume' };
   return null;
@@ -112,7 +180,12 @@ async function main(argv = process.argv.slice(2)) {
       await mcp.serve(tools(options));
       return 0;
     }
-    const result = await commandResult(command, options);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    process.once('SIGINT',cancel);
+    let result;
+    try { result = await commandResult(command,{...options,signal:controller.signal}); }
+    finally { process.off('SIGINT',cancel); }
     if (!result) { console.error(`Unknown command: ${command}`); return 64; }
     if (command === 'doctor' && !options.json) console.log(`${result.ok ? 'OK' : 'FAILED'} harness-rsi doctor`);
     else console.log(JSON.stringify(result, null, options.json ? 2 : 0));

@@ -176,6 +176,8 @@ importers:
         specifier: ^4.0.15
         version: 4.1.12(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5))
 
+  packages/app-placeholder: {}
+
   packages/artifact-store: {}
 
   packages/cli:
@@ -189,18 +191,37 @@ importers:
       '@loopforge/mcp-server':
         specifier: workspace:*
         version: link:../mcp-server
+      '@loopforge/orchestrator':
+        specifier: workspace:*
+        version: link:../orchestrator
       '@loopforge/project-adapters':
         specifier: workspace:*
         version: link:../project-adapters
       '@loopforge/resource-manager':
         specifier: workspace:*
         version: link:../resource-manager
+      '@loopforge/verifier':
+        specifier: workspace:*
+        version: link:../verifier
 
   packages/client-packs: {}
 
   packages/core: {}
 
+  packages/identity-manager: {}
+
   packages/mcp-server: {}
+
+  packages/mini-program-runner: {}
+
+  packages/orchestrator:
+    devDependencies:
+      '@loopforge/mini-program-runner':
+        specifier: workspace:*
+        version: link:../mini-program-runner
+      '@loopforge/resource-manager':
+        specifier: workspace:*
+        version: link:../resource-manager
 
   packages/project-adapters: {}
 
@@ -218,6 +239,12 @@ importers:
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
+
+  packages/verifier: {}
+
+  packages/virtual-shell: {}
+
+  packages/web-runner: {}
 
 packages:
 
