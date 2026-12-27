@@ -180,17 +180,20 @@ class EvolutionEngine {
       const gates = [replay, holdout, mutation];
       const criticalRegression = Boolean(input.criticalRegression || input.criticalRegressions || gates.some((gate) => gate.criticalRegression));
       const flaky = gates.find((gate) => gate.quarantined);
+      const quarantineBaseline = input.baseline === true;
+      const blocks = (gate) => gate && !gate.passed && !(quarantineBaseline && gate.quarantined);
       const reason = criticalRegression ? "CRITICAL_REGRESSION"
         : this._metricsFailure(metrics)
-          || (flaky && "FLAKY_SCENARIO_QUARANTINED")
-          || gates.find((gate) => gate.reason)?.reason
-          || (!replay.passed && "FROZEN_REPLAY_FAILED")
-          || (!holdout.passed && "HIDDEN_HOLDOUT_FAILED")
-          || (!mutation.passed && "MUTATION_TEST_FAILED")
+          || (flaky && !quarantineBaseline && "FLAKY_SCENARIO_QUARANTINED")
+          || gates.find((gate) => gate.reason && !(quarantineBaseline && gate.quarantined))?.reason
+          || (blocks(replay) && "FROZEN_REPLAY_FAILED")
+          || (blocks(holdout) && "HIDDEN_HOLDOUT_FAILED")
+          || (blocks(mutation) && "MUTATION_TEST_FAILED")
           || budgetFailure(metrics, this.budget);
       const result = {
         passed: !reason, replay, holdout, mutation, criticalRegression, metrics,
         pareto: this._pareto(metrics), sampleCount: this.sampleCount,
+        quarantinedFlaky: quarantineBaseline && Boolean(flaky),
         evaluatedAt: new Date().toISOString(), reason,
       };
       candidate.metrics = metrics;

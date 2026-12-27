@@ -114,6 +114,9 @@ test("samples gates three times and quarantines a flaky scenario", async () => {
   assert.equal(result.replay.samples.length, 3);
   assert.equal(result.replay.quarantined, true);
   assert.equal(result.reason, "FLAKY_SCENARIO_QUARANTINED");
+  const baseline = await e.evaluate(candidateId, { baseline: true });
+  assert.equal(baseline.result.passed, true);
+  assert.equal(baseline.result.quarantinedFlaky, true);
 });
 
 test("tracks Pareto pointers and blocks cost or latency regressions", async () => {
