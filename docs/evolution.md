@@ -202,6 +202,14 @@ clean. A container without network access compiled the components, ran the
 mount handler against the original unavailable API, held out the supported
 case and injected an unexpected error. Each suite ran three times. Restoring
 the defect triggered a rollback. Two separate Node processes read the same
-verified advice. These are component and protocol checks; they do not establish
-native runtime behavior, desktop-client UI interoperability, public PR approval
-or a new browser verdict.
+verified advice.
+
+The high-risk candidate in [PR #3](https://github.com/kkbel/loopforge/pull/3)
+was initially blocked without an independent review. After the
+[approval of `d5a44b0`](https://github.com/kkbel/loopforge/pull/3#pullrequestreview-6522351246),
+the preflight allowed a merge with that exact head. The operator merged it
+into `feat/p0-foundation` at `84c8480`. A fresh evaluation verified the
+review and the candidate bytes at the head, merge and destination before
+the isolated engine returned `promoted`. This did not install a global
+skill. See the [acceptance matrix](acceptance.md) for the separate H5
+and simulator checks.

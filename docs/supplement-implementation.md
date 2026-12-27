@@ -16,7 +16,7 @@
 | 2.4 微信锁和预检 | [原生探针](mini-program.md) | 共用外部锁；登录过期和探针超时分开处理。指定路由编译后重启页面，校验原生标签和新接口响应。双产品按各自构建及实际观察分别记账，结果见[验收矩阵](acceptance.md)。 |
 | 3.1 抖动隔离 | [进化引擎](evolution.md) | 重放、留出集和变异重复采样；基线抖动隔离后生成修复任务。 |
 | 3.2 多指标选择 | `evolution-engine` | 质量、成本效率与延迟独立记录，超预算拒绝，回滚重算。 |
-| 3.3 高风险晋级 | [独立审核](evolution.md) | GitHub 适配器核验候选内容、审核人、批准提交及合并后文件。独立候选 [PR #3](https://github.com/kkbel/loopforge/pull/3) 已通过内容检查，缺正式批准，晋级被阻止。 |
+| 3.3 高风险晋级 | [独立审核](evolution.md) | 独立候选 [PR #3](https://github.com/kkbel/loopforge/pull/3) 在批准前被阻止。[正式批准](https://github.com/kkbel/loopforge/pull/3#pullrequestreview-6522351246) 绑定 `d5a44b0`，合并到功能分支后核对 `84c8480` 和目标分支的文件摘要，隔离引擎完成晋级。 |
 | 4 单 worktree 切片 | H5、API、PostgreSQL、Verifier | 真实登录、会话复用和退出；后续增加浏览器进程重启、并发账号隔离、失效自动重登、六场景签名、CLI 中断交接及单命令设置页修复。 |
 
 ## H5 登录验收（2026-12-27）
