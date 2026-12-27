@@ -188,6 +188,9 @@ importers:
       '@loopforge/client-packs':
         specifier: workspace:*
         version: link:../client-packs
+      '@loopforge/evolution-engine':
+        specifier: workspace:*
+        version: link:../evolution-engine
       '@loopforge/mcp-server':
         specifier: workspace:*
         version: link:../mcp-server
@@ -207,6 +210,8 @@ importers:
   packages/client-packs: {}
 
   packages/core: {}
+
+  packages/evolution-engine: {}
 
   packages/identity-manager: {}
 

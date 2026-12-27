@@ -19,6 +19,7 @@
     "@loopforge/mcp-server": "workspace:*",
     "@loopforge/orchestrator": "workspace:*",
     "@loopforge/verifier": "workspace:*",
+    "@loopforge/evolution-engine": "workspace:*",
     "@loopforge/resource-manager": "workspace:*"
   }
 }

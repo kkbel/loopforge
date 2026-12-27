@@ -7,6 +7,7 @@ const mcp = require('@loopforge/mcp-server');
 const { ResourceManager } = require('@loopforge/resource-manager');
 const { Orchestrator, classifyFailure } = require('@loopforge/orchestrator');
 const { Verifier, sha256 } = require('@loopforge/verifier');
+const { EvolutionEngine } = require('@loopforge/evolution-engine');
 const fs = require('node:fs/promises');
 const state = require('./state');
 const { resolvePaths, checkPaths, ensureLayout, runPath, writeRun, readRun, appendJournal, listRuns, error } = state;
@@ -56,6 +57,7 @@ function tools(options) {
     harness_worktree_status:route('worktree',{_:['status']}),
     harness_run_scenario:route('run'), harness_resume_run:route('resume'), harness_finalize:route('finalize'),
     harness_classify_failure:input=>classifyFailure(input),
+    harness_evolution_status:route('evolve',{_:['status']}),
   });
 }
 // Only the operator can select executable code and verifier policy. Neither
@@ -119,6 +121,15 @@ async function commandResult(command, options = {}) {
     return {command,...profile,clients,mcpPath:file};
   }
   if (command === 'detect') return {command,result:project.detect(paths.repoRoot)};
+  if (command === 'evolve') {
+    const subcommand = options._?.[0] || 'status';
+    const config = subcommand === 'evaluate' ? operatorModule(paths).evaluation : {};
+    const engine = new EvolutionEngine({...config,stateRoot:paths.stateRoot});
+    if (subcommand === 'status') return {command,subcommand,result:{candidates:engine.archive(),activeVersion:engine.activeVersion}};
+    if (subcommand !== 'evaluate' || !options.candidate) throw error('INVALID_ARGUMENT');
+    const {result} = await engine.evaluate(options.candidate);
+    return {command,subcommand,result,ok:result.passed,errorCode:result.reason};
+  }
   if (command === 'gc') {
     if (options.apply && !options.ownedOnly) throw error('OWNED_ONLY_REQUIRED');
     const manager = new ResourceManager(paths);

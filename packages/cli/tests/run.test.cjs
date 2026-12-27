@@ -81,3 +81,13 @@ test('CLI exits 2 on unavailable runs, loops and resumes and never returns a pas
   delete env.LOOPFORGE_RUNNER;
   for (const cmd of ['run','loop']) assert.equal(invoke(2,cmd).run.errorCode,'RUNTIME_NOT_CONFIGURED');
 });
+
+test('CLI evaluates a persisted candidate and reports missing gates separately from an unknown ID',async t=>{
+  const {invoke,env} = await fixture(t);
+  const {EvolutionEngine} = require('@loopforge/evolution-engine');
+  const engine = new EvolutionEngine({stateRoot:env.LOOPFORGE_STATE_ROOT});
+  engine.propose({candidateId:'sample',behavior:{attempts:1}});
+  assert.equal(invoke(2,'evolve','evaluate','--candidate','sample').errorCode,'EVALUATOR_NOT_CONFIGURED');
+  assert.equal(invoke(0,'evolve','status').result.candidates[0].status,'rejected');
+  assert.equal(invoke(2,'evolve','evaluate','--candidate','missing').errorCode,'EVOLUTION_CANDIDATE_NOT_FOUND');
+});

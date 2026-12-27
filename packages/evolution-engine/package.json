@@ -1,0 +1,9 @@
+{
+  "name": "@loopforge/evolution-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Controlled RSI candidate evolution with replay and promotion gates",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {"build":"tsc -p tsconfig.json","test":"pnpm build && node --test tests/*.test.cjs"}
+}
