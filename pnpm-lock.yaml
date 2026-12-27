@@ -211,6 +211,8 @@ importers:
 
   packages/core: {}
 
+  packages/dashboard: {}
+
   packages/evolution-engine: {}
 
   packages/identity-manager: {}
@@ -238,7 +240,11 @@ importers:
 
   packages/project-adapters: {}
 
+  packages/release: {}
+
   packages/resource-manager: {}
+
+  packages/retention-manager: {}
 
   packages/schemas:
     dependencies:
