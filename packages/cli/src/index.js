@@ -4,6 +4,8 @@ const path = require('node:path');
 const project = require('@loopforge/project-adapters');
 const packs = require('@loopforge/client-packs');
 const mcp = require('@loopforge/mcp-server');
+const { ResourceManager } = require('@loopforge/resource-manager');
+const fs = require('node:fs/promises');
 const state = require('./state');
 const { resolvePaths, checkPaths, ensureLayout, runPath, writeRun, readRun, appendJournal, listRuns, error } = state;
 const VERSION = require('../package.json').version;
@@ -48,6 +50,8 @@ function tools(options) {
   return mcp.createToolRegistry({
     harness_init:route('init'), harness_detect:route('detect'), harness_doctor:route('doctor'),
     harness_bootstrap:route('bootstrap'), harness_collect_evidence:route('handoff'),
+    harness_gc_plan:route('gc'), harness_gc_apply:route('gc',{apply:true,ownedOnly:true}),
+    harness_worktree_status:route('worktree',{_:['status']}),
   });
 }
 async function commandResult(command, options = {}) {
@@ -66,6 +70,26 @@ async function commandResult(command, options = {}) {
     return {command,...profile,clients,mcpPath:file};
   }
   if (command === 'detect') return {command,result:project.detect(paths.repoRoot)};
+  if (command === 'gc') {
+    if (options.apply && !options.ownedOnly) throw error('OWNED_ONLY_REQUIRED');
+    const manager = new ResourceManager(paths);
+    const plan = await manager.gcPlan();
+    if (!options.apply) return {command,plan};
+    return {command,plan,result:await manager.gcApply(plan)};
+  }
+  if (command === 'worktree') {
+    const action = options._?.[0] || 'status';
+    const repositoryRoot = state.canonical(paths.repoRoot);
+    const worktreeId = require('node:crypto').createHash('sha256').update(repositoryRoot).digest('hex');
+    const file = path.join(paths.stateRoot,`worktree-${worktreeId}.json`);
+    if (action === 'register') {
+      await ensureLayout(paths);
+      await fs.writeFile(file, JSON.stringify({worktreeId,repositoryRoot}), {flag:'wx',mode:0o600})
+        .catch(e => { if (e.code !== 'EEXIST') throw e; });
+    } else if (action !== 'status') throw error('INVALID_ARGUMENT');
+    const registered = await fs.access(file).then(()=>true,()=>false);
+    return {command,action,worktree:{repositoryRoot,worktreeId,registered}};
+  }
   if (command === 'journal') {
     await appendJournal(paths, { event:options._?.[0] || 'manual' });
     return { command, ok:true };

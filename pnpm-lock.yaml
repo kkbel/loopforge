@@ -192,6 +192,9 @@ importers:
       '@loopforge/project-adapters':
         specifier: workspace:*
         version: link:../project-adapters
+      '@loopforge/resource-manager':
+        specifier: workspace:*
+        version: link:../resource-manager
 
   packages/client-packs: {}
 
@@ -200,6 +203,8 @@ importers:
   packages/mcp-server: {}
 
   packages/project-adapters: {}
+
+  packages/resource-manager: {}
 
   packages/schemas:
     dependencies:
