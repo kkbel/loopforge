@@ -1,6 +1,6 @@
 # 补充建议实现与 M0 真实项目验收记录
 
-目标项目：`D:\workfiles\test\aiji_agent_saas`。本文只记录 Loopforge 的实现和本地验收证据，不把项目工作树的既有修改、密钥或运行态文件纳入 Loopforge。
+测试对象是一个外部 uni-app 项目的 H5 端。项目源码、环境配置、账号、截图和签名材料仅保存在本地。
 
 ## 补充建议对照
 
@@ -16,14 +16,23 @@
 | 微信单实例锁和登录预检 | `packages/mini-program-runner` | 外部 stateRoot 文件锁跨 worktree 串行；`loginStatus` 过期快速返回 `WECHAT_DEVTOOLS_LOGIN_REQUIRED`。本机微信开发者工具未提供可调用探针，未伪造微信通过。 |
 | Flaky / k=3 / Pareto | `packages/evolution-engine` | replay/holdout/mutation 默认 k=3，记录 samples/flakyRate；基线 flaky 可 quarantine；维护质量、成本效率、延迟指针，并默认限制成本/延迟增幅 15%。 |
 | Candidate PR 门 | `EvolutionEngine.promote` | 高风险 AGENTS/Skill/MCP/CLI/跨项目变更在 `promotionGate.mode='candidate-pr'` 下必须有已批准 HTTP PR URL。 |
-| M0 垂直切片 | 本记录与真实项目验证 | miniprogram H5 build 已成功；浏览器首页和登录路由已真实加载。登录闭环被测试项目数据库不可达阻断，详见下文。 |
+| M0 垂直切片 | 真实 H5、API、PostgreSQL 与 `packages/verifier` | 登录、会话恢复和退出通过；冻结证据的 `h5-runtime` 签名已验证。 |
 
-## `aiji_agent_saas` 真实证据
+## H5 登录验收（2026-12-27）
 
-1. 在 `D:\workfiles\test\aiji_agent_saas\miniprogram` 安装缺失的 Rollup Windows optional package 后，执行 `npm run build:h5`，输出 `DONE  Build complete.`。这证明真实 uni-app H5 产物可以编译。
-2. 启动真实 H5 dev server：`node node_modules/@dcloudio/vite-plugin-uni/bin/uni.js --host 127.0.0.1 --port 3002`，浏览器打开 `http://127.0.0.1:3002/#/`，页面标题为“爱极健康”，首页文本和底部导航均实际渲染。
-3. 点击首页“去登录”进入 `#/pages/auth/login`。页面显示“暂时无法连接 / 重新连接”。
-4. 首次从项目 `backend` 启动 `npm run dev` 暴露工作区没有生成 Prisma Client；执行 `npm exec prisma generate`（只写入 `backend/node_modules`）后，后端可以监听 `0.0.0.0:4000`。随后后台轮询和登录依赖因数据库主机 `r6-cutover-postgres-1:5432` 不可达而失败。Windows 工作区 `core.autocrlf=true` 还会把受保护的 migration 转成 CRLF，触发批准字节校验；运行验证时保持该 SQL 文件的 LF 字节，未修改项目源码提交。
-5. `frontend` 依赖目录缺少 `axios` 等包，直接 `npm run build` 仍受依赖/类型环境阻断；本次真实 H5 入口采用依赖完整的 `miniprogram`，其 H5 构建通过。
+此前 H5 可以编译，进入登录页却显示“暂时无法连接”。Windows 后端引用了旧 Docker 网络内的数据库主机名。此次从固定提交导出 LF 源文件，在 WSL Docker 同一独立网络中运行 API 和 PostgreSQL，生成 Prisma Client，分别迁移平台库和租户库，并初始化租户绑定及合成账号。先查询实际库名和用户，再检查前端代理响应及租户会话记录。
 
-真实 H5 的当前判定是：**编译通过，首页真实渲染通过，登录路由真实可达但登录闭环不可用（测试项目数据库不可达，并受 Windows migration 字节校验约束）**。提供可达的测试数据库、测试 API 以及测试账号/验证码策略后，才能继续完成 M0 的五层证据和密封 verdict。
+| 步骤 | 观察结果 |
+|---|---|
+| 游客首页进入登录页 | 品牌、登录表单和协议加载成功，初始化请求返回 200。 |
+| 短信登录 | 发送挑战和验证登录均返回 200。首次登录完成引导后进入本人首页，租户库中有 1 条有效会话、1 条协议记录。 |
+| 恢复会话 | 新标签页恢复本人身份；忽略缓存重载个人中心后，仍可见会员身份和订单入口，会话查询返回 200。 |
+| 退出 | 设置页确认退出，退出请求返回 200，回到登录页；另一标签页刷新后恢复游客。四轮调试合计 4 条会话，全部已撤销。 |
+
+H5 测试副本补齐了浏览器缺失的微信运行时调用，并启用现有短信入口。微信身份与短信投递使用开发提供方；账号匹配、挑战校验、协议记录、会话签发与撤销由原后端执行。调试中发现设置页未处理通知偏好能力缺失。测试副本仅对该错误显示“暂未开放”并隐藏无效开关，复跑时控制台没有错误。
+
+### 可核验的范围
+
+1. 在一个独立来源采集已登录个人中心的参照截图。复跑前固定截图摘要、预期的五个请求及状态、桥方法、页面字段和可访问名称。另一个新来源从游客页开始，登录前及登录后均通过 Chrome 扩展忽略缓存重载。两个来源使用同一浏览器配置文件，不代表独立 OS 账户或完全隔离的浏览器配置文件。
+2. 使用 `ArtifactStore.put` 冻结复跑证据，按[验证器配置](../packages/verifier/README.md)绑定源提交、测试适配文件摘要、证据摘要与 manifest。`Verifier.run` 返回 `pass`：console、network、bridge、dom、accessibility、visual 全部通过，会员页截图逐字节匹配；`verifyVerdict` 使用本地 Ed25519 公钥验签成功。
+3. 本次是由操作员通过浏览器扩展采集、再调用验证器的集成验收。签名覆盖冻结的证据，未验证通用 CLI 自动接管浏览器、正式微信授权、真实短信送达或生产部署。外部项目适配与设置页补丁不随开源包分发。
