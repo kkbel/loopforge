@@ -29,6 +29,22 @@ function createManifest(input = {}) {
   return { ...manifest, manifestSha: digest(manifest) };
 }
 
+// Hash bytes and portable, sorted relative names. Never follow a link out of a bundle.
+function packageIntegrity(root) {
+  const files = Object.create(null);
+  const visit = (entry) => {
+    const stat = fs.lstatSync(entry);
+    if (stat.isDirectory()) {
+      for (const name of fs.readdirSync(entry).sort()) visit(path.join(entry, name));
+    } else if (stat.isFile()) {
+      const key = path.relative(root, entry).split(path.sep).join("/");
+      files[key] = crypto.createHash("sha256").update(fs.readFileSync(entry)).digest("hex");
+    } else throw stateError("UNSAFE_RELEASE_FILE");
+  };
+  visit(root);
+  return digest(files);
+}
+
 function defaultRoot() {
   if (process.env.LOOPFORGE_STATE_ROOT) return process.env.LOOPFORGE_STATE_ROOT;
   return process.platform === "win32"
@@ -73,6 +89,30 @@ class ReleaseManager {
     if (!valid.valid) return { compatible: false, reason: valid.reason };
     if (!compatible(manifest.minNode, nodeVersion)) return { compatible: false, reason: "NODE_VERSION_UNSUPPORTED" };
     return { compatible: true };
+  }
+
+  verifyBundle(root, expectedManifestSha) {
+    try {
+      const base = fs.realpathSync(root);
+      const file = path.join(base, "manifest.json");
+      if (!fs.lstatSync(file).isFile()) return { valid:false, reason:"UNSAFE_RELEASE_FILE" };
+      const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+      const checked = this.inspect(manifest);
+      if (!checked.valid) return checked;
+      if (!expectedManifestSha || expectedManifestSha !== manifest.manifestSha) return { valid:false, reason:"UNTRUSTED_MANIFEST" };
+      const seen = new Set();
+      for (const pkg of manifest.packages) {
+        if (!/^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*$/.test(pkg.name) || seen.has(pkg.name)) {
+          return { valid:false, reason:"INVALID_PACKAGE_NAME" };
+        }
+        seen.add(pkg.name);
+        const dir = path.join(base, "node_modules", pkg.name);
+        if (path.relative(dir, fs.realpathSync(dir)) || packageIntegrity(dir) !== pkg.integrity) {
+          return { valid:false, reason:"PACKAGE_INTEGRITY_MISMATCH", name:pkg.name };
+        }
+      }
+      return seen.size ? { valid:true, packages:seen.size } : { valid:false, reason:"EMPTY_BUNDLE" };
+    } catch { return { valid:false, reason:"BUNDLE_UNREADABLE" }; }
   }
 
   async _activate(input, operation, options) {
@@ -157,4 +197,4 @@ class ReleaseManager {
   }
 }
 
-module.exports = { ReleaseManager, createManifest, compareVersion, compatible, digest };
+module.exports = { ReleaseManager, createManifest, compareVersion, compatible, digest, packageIntegrity };

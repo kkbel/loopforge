@@ -1,5 +1,5 @@
 const test = require("node:test"); const assert = require("node:assert/strict");
-const { ReleaseManager, createManifest, compatible } = require("../dist/index.js");
+const { ReleaseManager, createManifest, compatible, packageIntegrity } = require("../dist/index.js");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -73,4 +73,21 @@ test("failed writes reject activation without advancing memory or replacing the 
   assert.deepEqual(manager.previous, []);
   assert.deepEqual(fs.readdirSync(root), [".loopforge-release.json"]);
   assert.equal(fs.statSync(file).isDirectory(), true);
+});
+
+test("bundle verification requires a trusted pin and rejects a changed installed file", t => {
+  const root = temporaryRoot(t);
+  const dir = path.join(root,"node_modules","@loopforge","test");
+  fs.mkdirSync(dir,{recursive:true});
+  const entry = path.join(dir,"index.js");
+  fs.writeFileSync(entry,"module.exports = true;");
+  const manifest = createManifest({version:"1.0.0", packages:[
+    {name:"@loopforge/test",version:"1.0.0",integrity:packageIntegrity(dir)},
+  ]});
+  fs.writeFileSync(path.join(root,"manifest.json"),JSON.stringify(manifest));
+  const manager = new ReleaseManager({root:null});
+  assert.equal(manager.verifyBundle(root,"other").reason,"UNTRUSTED_MANIFEST");
+  assert.deepEqual(manager.verifyBundle(root,manifest.manifestSha),{valid:true,packages:1});
+  fs.writeFileSync(entry,"module.exports = false;");
+  assert.equal(manager.verifyBundle(root,manifest.manifestSha).reason,"PACKAGE_INTEGRITY_MISMATCH");
 });
