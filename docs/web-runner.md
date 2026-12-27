@@ -39,6 +39,50 @@ registerExtensionSpec(test, spec);
 
 Use `click`, `wait` or `fill` with a `target` and `params` such as `{by:'label', inputRef:'test-user'}`. The extension must support an ignore-cache reload. For direct use, `await runExtensionSpec(options, spec)` returns a frozen binding. Set `requireHardReload:true` for a cold run. Use a new isolated context from the operator's provider; a reload alone does not clear storage. See [session reuse](session.md) and [VirtualShell](virtual-shell.md).
 
+## Dedicated Chrome for Testing
+
+For a local H5 service, the operator can use `createTestChrome`. Supply an
+absolute path to a Chrome for Testing executable that supports unpacked MV3
+extensions and an existing private directory outside Git. Each call creates
+its own extension and profile. `start()` waits for the extension handshake;
+`stop()` requests closure through the extension and waits for the browser
+process to exit. The next `start()` reuses that profile. Use a separate
+instance for the final cold run. Never pass an existing user profile.
+
+```js
+const {createTestChrome} = require('@loopforge/web-runner');
+const browser = await createTestChrome({executable, privateRoot, origin:'http://127.0.0.1:3100'});
+try {
+  const processBefore = await browser.start();
+  await browser.step({action:'open', route:'/#/home'});
+  // The operator waits for the UI, authenticates and checks a protected endpoint.
+  await signInAndCheck(browser);
+  const exit = await browser.stop();
+  const processAfter = await browser.start();
+  await browser.step({action:'open', route:'/#/profile'});
+  await browser.step({action:'reload'});
+  const shot = await browser.step({action:'capture', text:'My profile'});
+  if (!shot.ok || !shot.accessibility.count) throw Error('Missing profile marker');
+  // Match the process observations with the server audit as in session.md.
+} finally {
+  await browser.close();
+}
+```
+
+The extension uses one tab, isolated DOM access, `chrome.debugger` events,
+the browser accessibility tree and a PNG screenshot. There is no external
+debugging port. Its request rules allow the selected loopback origin, its
+local HMR socket and the authenticated local transport. Keep the application
+backend and any proxies isolated too. `reload` bypasses cache and waits for a
+different document. `click`, `fill`, `wait` and `capture` require a unique
+visible text or selector match. Retry a missing match within a bounded
+operator timeout. Resolve test inputs privately just before `fill`. Never
+log the step or take a screenshot of credentials. `events` reports same-origin
+`/api/` XHR and fetch responses without query strings, bridge method names
+from `[lf-bridge]` messages, warning/error levels and exception counts.
+Sanitize identifying path segments before `freezeSuite`. Use `close()` even
+after failure; a forced cleanup never proves a successful restart.
+
 ## CLI and MCP
 
 Set `LOOPFORGE_RUNNER` to a trusted absolute CommonJS path outside the project, state and evidence roots. The module can export:
@@ -62,4 +106,4 @@ loopforge worktree handoff --run sample
 loopforge resume --run sample
 ```
 
-The pause exits 130. Pin a [reviewed manifest](../packages/verifier/README.md) matching the cold evidence before resuming. Keep a failed capture and its original policy for diagnosis; use a new run ID after correcting the cause.
+The pause exits 130. Pin a [reviewed manifest](../packages/verifier/README.md) matching the cold evidence before resuming. For one unattended `loop`, pin the [live H5 policy](verifier-isolation.md) **before** launch. It fixes the expected candidate source/build and all scenario assertions; only the new capture digests are filled in at verdict time. Warm and cold observations must have disjoint artifact digests. Keep a failed capture and its original policy for diagnosis; use a new run ID after correcting the cause.

@@ -51,8 +51,11 @@ function snapshot(value, origin) {
 // Bind origin, identity and lifetime to the encrypted bytes. No key is
 // generated or saved by this package; the operator supplies it out of band.
 function associatedData(record, origin) {
-  return Buffer.from(JSON.stringify(['session-v1',origin,record.namespace,record.fingerprint,
-    record.issuedAt,record.verifiedAt,record.expiresAt]));
+  const metadata = [origin,record.namespace,record.fingerprint,record.issuedAt,record.verifiedAt,record.expiresAt];
+  // Previous sealed snapshots can be read once and migrated on successful use.
+  return Buffer.from(JSON.stringify(record.originHash
+    ? ['session-v2',...metadata,record.originHash,record.restart ?? null]
+    : ['session-v1',...metadata]));
 }
 function seal(state, record, origin, key) {
   const iv = randomBytes(12);
@@ -113,6 +116,8 @@ async function read(file, namespace) {
   const state = JSON.parse(await fs.readFile(file,'utf8'));
   requireState(state?.namespace === namespace && typeof state.fingerprint === 'string' &&
     /^[0-9a-f]{64}$/.test(state.fingerprint) && Number.isSafeInteger(state.verifiedAt));
+  if (state.originHash!==undefined) requireState(/^[a-f0-9]{64}$/.test(state.originHash));
+  if (state.restart!==undefined) requireState(state.originHash && state.restart && typeof state.restart==='object');
   if (state.sealed !== undefined || state.expiresAt !== undefined) {
     requireState(Number.isSafeInteger(state.issuedAt) && Number.isSafeInteger(state.expiresAt) &&
       state.issuedAt <= state.verifiedAt && state.verifiedAt < state.expiresAt && state.expiresAt - state.issuedAt <= maxAge);

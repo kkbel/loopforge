@@ -2,6 +2,7 @@ const { createHash } = require('node:crypto');
 const { rm } = require('node:fs/promises');
 const path = require('node:path');
 const { fail, localOrigin, locked, read, save, seal, open, maxAge } = require('./storage');
+const { observeProcess, validateTicket, confirmExit, proof } = require('./restart');
 const keys = ['environment','repoId','worktreeId','workerId','productId'];
 const digest = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 function sessionScope(input) {
@@ -58,7 +59,7 @@ function validId(id) {
 }
 function validateStatus(status, expected, origin, now) {
   if (!status || typeof status !== 'object') throw fail('AUTH_INSPECTION_FAILED');
-  if (['identityId','tenantId','namespace'].some(k=>status[k] !== undefined && status[k] !== expected[k]) ||
+  if (['identityId','tenantId','namespace','productId'].some(k=>status[k] !== undefined && status[k] !== expected[k]) ||
       (origin && status.origin !== undefined && status.origin !== origin)) throw fail('AUTH_IDENTITY_MISMATCH');
   const httpStatus = status.status ?? status.statusCode;
   const expired = [401,403].includes(httpStatus) || status.expired === true;
@@ -105,28 +106,48 @@ class SessionManager {
     }
     return this.pending.get(namespace);
   }
+  /** Capture the already authenticated browser. Never log in during either restart check. */
+  prepareRestart(input,options={}) {
+    return this.#run(sessionScope(input),options.signal,(file,op)=>this.#authenticate(file,op,{phase:'prepare'}));
+  }
+  /** @param {{restartId:string,signal?:AbortSignal}} options */
+  resumeRestart(input,options) {
+    return this.#run(sessionScope(input),options?.signal,(file,op)=>
+      this.#authenticate(file,op,{phase:'resume',restartId:options?.restartId}));
+  }
   async #run(scope,signal,fn) {
     const op = operation(scope,signal,this.timeoutMs);
     try { return await locked(this.root,scope.namespace,file=>fn(file,op)); }
     finally { op.close(); }
   }
-  async #authenticate(file,{ctx,call,check}) {
+  async #authenticate(file,op,restart) {
+    const {ctx,call,check} = op;
     const {namespace} = ctx;
     const provider = this.provider;
     const prior = await read(file,namespace);
+    const resuming = restart?.phase === 'resume';
+    if (restart && !this.origin) throw fail('ENV_SAFETY_BLOCKED');
+    if (prior?.originHash && (!this.origin || prior.originHash !== digest(this.origin))) throw fail('AUTH_ORIGIN_MISMATCH');
+    if (resuming) validateTicket(prior,restart.restartId);
     const stale = prior && (prior.expiresAt ?? prior.verifiedAt + maxAge) <= this.clock();
     if (stale) await rm(file,{force:true});
+    if (stale && restart) throw fail('AUTH_SESSION_EXPIRED');
+    if (!stale && prior?.restart && !resuming) throw fail('AUTH_RESTART_PENDING');
     if (prior?.sealed && !stale && !this.getStorageKey) throw fail('AUTH_STORAGE_NOT_CONFIGURED');
     // Provision must be idempotent within the namespace across process restarts.
     const identity = await call(()=>provider.provision(ctx),'AUTH_PROVISION_FAILED');
     if (!validId(identity?.identityId) || !validId(identity?.tenantId) || identity.namespace !== namespace) {
       throw fail('AUTH_PROVISION_FAILED');
     }
-    const expected = {identityId:identity.identityId,tenantId:identity.tenantId,namespace};
+    if (identity.productId !== undefined && identity.productId !== ctx.productId) throw fail('AUTH_IDENTITY_MISMATCH');
+    const expected = {identityId:identity.identityId,tenantId:identity.tenantId,namespace,productId:ctx.productId};
     const fingerprint = digest([namespace,expected.tenantId,expected.identityId]);
     if (prior && prior.fingerprint !== fingerprint) throw fail('AUTH_IDENTITY_MISMATCH');
-    const inspect = async()=>validateStatus(await call(()=>provider.inspect(ctx),'AUTH_INSPECTION_FAILED'),
-      expected,this.origin,this.clock());
+    let observed;
+    const inspect = async()=>{
+      observed = await call(()=>provider.inspect(ctx),'AUTH_INSPECTION_FAILED');
+      return validateStatus(observed,expected,this.origin,this.clock());
+    };
     let key;
     try {
       if (this.getStorageKey) {
@@ -134,16 +155,25 @@ class SessionManager {
         if (!(bytes instanceof Uint8Array) || bytes.byteLength !== 32) throw fail('AUTH_STORAGE_KEY_INVALID');
         key = Buffer.from(bytes);
       }
+      // Authenticate the persisted metadata even if the browser still has a
+      // valid session. A live browser must not silently replace a bad seal.
+      const stored = !stale && prior?.sealed ? open(prior,this.origin,key) : undefined;
+      const browser = restart && await observeProcess(provider,op,this.clock);
+      if (resuming) await confirmExit(provider,op,prior,browser);
       let status = await inspect();
       let restored = false;
-      if (!stale && !status.valid && !status.expired && prior?.sealed) {
-        const state = open(prior,this.origin,key);
-        await call(()=>provider.importStorage(ctx,state),'AUTH_RESTORE_FAILED');
+      if (!status.valid && !status.expired && stored) {
+        const result = await call(()=>provider.importStorage(ctx,stored),'AUTH_RESTORE_FAILED');
+        if (result === false || result?.ok === false) throw fail('AUTH_RESTORE_FAILED');
         status = await inspect();
         restored = status.valid;
       }
       const reused = !stale && status.valid;
       if (!reused) {
+        if (restart) {
+          if (prior && status.expired) await rm(file,{force:true});
+          throw fail(status.expired ? 'AUTH_SESSION_EXPIRED' : 'AUTH_SESSION_NOT_REUSED');
+        }
         // Never replay a rejected credential, even if bootstrap/login fails.
         if (prior?.sealed && !stale) await rm(file,{force:true});
         // A stale public challenge can survive the first bootstrap. Only an
@@ -164,19 +194,34 @@ class SessionManager {
         status = await inspect();
         if (!status.valid) throw fail('AUTH_SESSION_EXPIRED');
       }
+      const state = key && await call(()=>provider.exportStorage(ctx),'AUTH_EXPORT_FAILED');
+      if (restart && digest(browser) !== digest(await observeProcess(provider,op,this.clock))) {
+        throw fail('AUTH_BROWSER_PROCESS_UNVERIFIED');
+      }
       const verifiedAt = this.clock();
       const issuedAt = reused ? prior?.issuedAt ?? prior?.verifiedAt ?? verifiedAt : verifiedAt;
       const expiresAt = Math.min(issuedAt + maxAge,status.expiresAt);
-      if (verifiedAt >= expiresAt) throw fail('AUTH_SESSION_EXPIRED');
+      if (verifiedAt >= expiresAt || (resuming && verifiedAt >= prior.expiresAt)) throw fail('AUTH_SESSION_EXPIRED');
       const metadata = {fingerprint,namespace,issuedAt,verifiedAt,expiresAt};
       const record = {...metadata};
-      if (key) {
-        const state = await call(()=>provider.exportStorage(ctx),'AUTH_EXPORT_FAILED');
-        record.sealed = seal(state,metadata,this.origin,key);
+      const receipt = {ok:true,reused,restored,renewed:!reused && Boolean(prior),...metadata};
+      if (this.origin) record.originHash = digest(this.origin);
+      if (restart) {
+        const ticket = proof(observed,op,browser,prior?.restart,verifiedAt);
+        receipt.browserProcessHash = digest(browser);
+        if (resuming) {
+          receipt.previousBrowserProcessHash = digest(prior.restart.browser);
+          receipt.browserRestartVerified = true;
+          receipt.sessionUnchanged = true;
+        } else {
+          record.restart = ticket;
+          receipt.restartId = ticket.id;
+        }
       }
+      if (key) record.sealed = seal(state,record,this.origin,key);
       check();
       await save(file,record);
-      return {ok:true,reused,restored,renewed:!reused && Boolean(prior),...metadata};
+      return receipt;
     } finally { key?.fill(0); }
   }
   async reset(input,options={}) {
