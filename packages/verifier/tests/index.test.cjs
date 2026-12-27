@@ -37,6 +37,33 @@ async function fixture(t, overrides = {}) {
 
 const claims = { console: true, network: true, bridge: true, dom: true, accessibility: true, visual: true };
 
+test("a multi-page policy rejects reusing one scene, switching products or swapping routes",async t=>{
+  const {input,policyPath,publicKey,config,file,manifest}=await fixture(t);
+  const store=await new ArtifactStore(config.artifactRoot).init();
+  const source=JSON.parse(fs.readFileSync(file));
+  const binding={...input,productId:'one',evidenceLevel:'h5-runtime'};
+  const scenarios={login:{...manifest.expected,route:'/login'},home:{...manifest.expected,route:'/home'}};
+  async function check(changes={},productId='one') {
+    const artifactDigests=[];
+    for (const scenarioId of ['login','home']) {
+      const record={...source,scenarioId,productId:'one',evidenceLevel:'h5-runtime',
+        url:`http://127.0.0.1/${scenarioId}`,...(scenarioId==='home'?changes:{})};
+      artifactDigests.push((await store.put(JSON.stringify(record),{productId:'one'})).digest);
+    }
+    const request={...binding,artifactDigests};
+    const policy=createManifest({...request,expected:{scenarios}});
+    fs.writeFileSync(policyPath,JSON.stringify(policy));
+    return new Verifier({...config,publicKey,manifestSha:policy.manifestSha}).run({...request,productId});
+  }
+  const pass=await check();
+  assert.deepEqual(pass.scenarios,['home','login']);
+  assert.ok(verifyVerdict(pass,publicKey));
+  assert.equal((await check({scenarioId:'login'})).errorCode,'VERIFIER_SCENARIO_MISMATCH');
+  assert.equal((await check({productId:'other'})).errorCode,'VERIFIER_PRODUCT_MISMATCH');
+  assert.equal((await check({},'two')).errorCode,'VERIFIER_BINDING_MISMATCH');
+  assert.equal((await check({url:'http://127.0.0.1/login'})).layers.dom,false);
+});
+
 test("untrusted in-memory manifests and positive self-reports cannot authorize a verdict", () => {
   const manifest = createManifest();
   const verifier = new Verifier({ manifest, manifestSha: manifest.manifestSha });
@@ -115,5 +142,8 @@ test("baseline commit file digests are checked before the evaluator runs", async
   const digest = sha256("baseline");
   assert.equal(require("../dist").verifyBaseline(root, { baselineCommitSha: commit, baselineFiles: { "baseline.txt": digest } }).valid, true);
   fs.writeFileSync(file, "tampered");
+  assert.equal(require("../dist").verifyBaseline(root, { baselineCommitSha: commit, baselineFiles: { "baseline.txt": digest } }).valid, false);
   assert.equal(require("../dist").verifyBaseline(root, { baselineCommitSha: commit, baselineFiles: { "baseline.txt": sha256("tampered") } }).valid, false);
+  fs.unlinkSync(file);
+  assert.equal(require("../dist").verifyBaseline(root, { baselineCommitSha: commit, baselineFiles: { "baseline.txt": digest } }).valid, false);
 });

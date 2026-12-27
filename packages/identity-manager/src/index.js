@@ -2,10 +2,11 @@ const crypto = require("node:crypto");
 
 function redactSecrets(value) {
   if (Array.isArray(value)) return value.map(redactSecrets);
+  if (typeof value === "string" && /\bbearer\s+\S+|(?:token|cookie|password|secret)\s*[:=]/i.test(value)) return "[REDACTED]";
   if (!value || typeof value !== "object") return value;
   const output = {};
   for (const [key, item] of Object.entries(value)) {
-    output[key] = /(password|token|secret|cookie|authorization|session)/i.test(key) ? "[REDACTED]" : redactSecrets(item);
+    output[key] = /(password|token|secret|cookie|authorization|session|localStorage|storageState|credential|verificationCode|api[-_]?key|^otp$)/i.test(key) ? "[REDACTED]" : redactSecrets(item);
   }
   return output;
 }
@@ -66,4 +67,4 @@ class InMemoryIdentityProvider {
   snapshot() { return { identities: this.identities.size, sessions: this.sessions.size }; }
 }
 
-module.exports = { InMemoryIdentityProvider, IdentityError, redactSecrets };
+module.exports = { InMemoryIdentityProvider, IdentityError, redactSecrets, ...require('./session') };

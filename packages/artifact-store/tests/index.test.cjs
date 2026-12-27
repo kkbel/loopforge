@@ -28,3 +28,15 @@ test('deduplicates identical content', async () => {
   assert.deepEqual(files, [`${first.digest}.json`]);
   await fs.rm(root, { recursive: true, force: true });
 });
+
+test('concurrent publication cannot reassign a product or bless a damaged object',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lf-objects-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const store=await new ArtifactStore(root).init();
+  const writes=await Promise.all(Array.from({length:6},()=>store.put('same',{productId:'one'})));
+  assert.deepEqual(await store.readManifest(writes[0].digest),writes[0]);
+  await assert.rejects(store.put('same',{productId:'two'}),{code:'ARTIFACT_MANIFEST_CONFLICT'});
+  await fs.writeFile(store.objectPath(writes[0].digest),'changed');
+  await assert.rejects(store.get(writes[0].digest),{code:'ARTIFACT_CONTENT_MISMATCH'});
+  await assert.rejects(store.put('same',{productId:'one'}),{code:'ARTIFACT_CONTENT_MISMATCH'});
+});

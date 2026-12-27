@@ -26,6 +26,7 @@ function createManifest(input = {}) {
     buildId: input.buildId,
     artifactDigests: sorted(input.artifactDigests),
     evidenceLevel: input.evidenceLevel,
+    ...(input.productId ? {productId:input.productId} : {}),
     ...(input.baselineCommitSha ? { baselineCommitSha: input.baselineCommitSha } : {}),
     ...(input.baselineFiles ? { baselineFiles: input.baselineFiles } : {}),
     expected: input.expected,
@@ -36,7 +37,8 @@ function createManifest(input = {}) {
 
 function verifyBaseline(repoRoot, manifest) {
   if (!manifest.baselineCommitSha) return { valid: true, checked: false };
-  if (!repoRoot || !/^[0-9a-f]{7,64}$/i.test(manifest.baselineCommitSha)) {
+  if (!repoRoot || !/^[0-9a-f]{7,64}$/i.test(manifest.baselineCommitSha) ||
+      !Object.keys(manifest.baselineFiles ?? {}).length) {
     return { valid: false, reason: "VERIFIER_BASELINE_INVALID" };
   }
   const files = manifest.baselineFiles || {};
@@ -48,6 +50,11 @@ function verifyBaseline(repoRoot, manifest) {
       const result = spawnSync("git", ["-C", repoRoot, "show", `${manifest.baselineCommitSha}:${file}`], { encoding: null, maxBuffer: 32 * 1024 * 1024 });
       if (result.status !== 0 || sha256(result.stdout) !== expected.toLowerCase()) {
         return { valid: false, reason: "VERIFIER_TAMPERED" };
+      }
+      const candidate=path.resolve(fs.realpathSync(repoRoot),file);
+      if (!fs.existsSync(candidate) || fs.realpathSync(candidate)!==candidate ||
+          !fs.lstatSync(candidate).isFile() || sha256(fs.readFileSync(candidate))!==expected.toLowerCase()) {
+        return { valid: false, reason:"VERIFIER_TAMPERED" };
       }
     }
     const commit = spawnSync("git", ["-C", repoRoot, "cat-file", "-e", `${manifest.baselineCommitSha}^{commit}`], { encoding: "utf8" });
@@ -88,11 +95,12 @@ function failure(...failureCodes) {
 }
 
 class Verifier {
-  constructor({ trustRoot, artifactRoot, manifestSha, repoRoot = process.cwd() } = {}) {
+  constructor({ trustRoot, artifactRoot, manifestSha, repoRoot = process.cwd(), publicKey } = {}) {
     this.trustRoot = trustRoot;
     this.artifactRoot = artifactRoot;
     this.manifestSha = manifestSha;
     this.repoRoot = repoRoot;
+    this.publicKey = publicKey;
   }
 
   manifest() {
@@ -136,7 +144,7 @@ class Verifier {
         env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
         input: JSON.stringify({
           trustRoot, artifactRoot, verifierSha, manifestSha: this.manifestSha,
-          binding: { sourceSha, buildId, evidenceLevel, artifactDigests },
+          binding: { sourceSha, buildId, evidenceLevel, artifactDigests, ...(input.productId ? {productId:input.productId} : {}) },
         }),
         windowsHide: true,
         timeout: 10000,
@@ -144,7 +152,11 @@ class Verifier {
         encoding: "utf8",
       });
       if (child.error || child.status !== 0) return failure("VERIFIER_PROCESS_FAILED");
-      return JSON.parse(child.stdout);
+      const result = JSON.parse(child.stdout);
+      if (this.publicKey && result.verdict === 'pass' && !verifyVerdict(result,this.publicKey)) {
+        return failure('VERIFIER_SIGNATURE_INVALID');
+      }
+      return result;
     } catch {
       return failure("VERIFIER_MANIFEST_INVALID");
     }

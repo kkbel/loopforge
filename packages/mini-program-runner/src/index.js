@@ -1,6 +1,8 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { requiresMiniBuild, verifyMiniBuilds } = require("./build.js");
+const { weChatScenario } = require("./native.js");
 
 const MINI_STATES = ["idle", "imported", "built", "relaunched", "acted", "evaluated", "observed", "unavailable"];
 const NATIVE_PROBES = new Set(["wechat-mcp", "wechat-cli", "wechat-http", "miniprogram-automator", "uni-automator"]);
@@ -17,7 +19,8 @@ class GlobalMiniProgramLock {
     const deadline = Date.now() + this.timeoutMs;
     for (;;) {
       try {
-        await fs.writeFile(this.file, JSON.stringify({ ...metadata, pid:process.pid, acquiredAt:new Date().toISOString() }) + "\n", { flag:"wx", mode:0o600 });
+        this.owner = crypto.randomUUID();
+        await fs.writeFile(this.file, JSON.stringify({ ...metadata, owner:this.owner, pid:process.pid, acquiredAt:new Date().toISOString() }) + "\n", { flag:"wx", mode:0o600 });
         this.held = true; return;
       } catch (error) {
         if (error.code !== "EEXIST") throw error;
@@ -29,7 +32,8 @@ class GlobalMiniProgramLock {
   async release() {
     if (!this.held) return;
     this.held = false;
-    await fs.unlink(this.file).catch(() => {});
+    const lease = await fs.readFile(this.file, "utf8").catch(() => "");
+    if (lease && JSON.parse(lease).owner === this.owner) await fs.unlink(this.file);
   }
 }
 
@@ -67,6 +71,10 @@ class MiniProgramRunner {
         controller.signal.addEventListener("abort", () => reject(new Error("MINI_RUNTIME_TIMEOUT")), { once: true });
       });
       const result = await Promise.race([this.adapter[method](input, { signal: controller.signal }), timedOut]);
+      if (method === "loginStatus" && (result === false || result?.loggedIn === false || result?.status === "expired" ||
+        result?.errorCode === "WECHAT_DEVTOOLS_LOGIN_REQUIRED")) {
+        throw Object.assign(new Error("WECHAT_DEVTOOLS_LOGIN_REQUIRED"), {code:"WECHAT_DEVTOOLS_LOGIN_REQUIRED"});
+      }
       if (result === false || result?.ok === false || result?.errorCode || result?.code || result?.error ||
           ["failed", "fail", "unavailable"].includes(result?.status)) {
         throw new Error("UNAVAILABLE_NATIVE_PROBE");
@@ -79,12 +87,7 @@ class MiniProgramRunner {
 
   async health() {
     try {
-      if (typeof this.adapter.loginStatus === "function") {
-        const login = await this.probe("loginStatus", {});
-        if (login === false || login?.ok === false || login?.loggedIn === false || login?.status === "expired" || login?.errorCode === "WECHAT_DEVTOOLS_LOGIN_REQUIRED") {
-          return this.unavailable("WECHAT_DEVTOOLS_LOGIN_REQUIRED");
-        }
-      }
+      if (typeof this.adapter.loginStatus === "function") await this.probe("loginStatus", {});
       const result = await this.probe("health", {});
       if (result?.ok !== true || !NATIVE_PROBES.has(result.runtime)) return this.unavailable();
       this.runtime = result.runtime;
@@ -109,12 +112,13 @@ class MiniProgramRunner {
   async step(next, method, input) {
     if (MINI_STATES.indexOf(next) !== MINI_STATES.indexOf(this.state) + 1) return this.unavailable();
     try {
+      if ((method === "build" || method === "relaunch") && this.adapter.loginStatus) await this.probe("loginStatus", {});
       await this.probe(method, input);
       this.events.push({ method, at: new Date().toISOString() });
       this.state = next;
       return { ok: true, state: this.state };
-    } catch {
-      return this.unavailable();
+    } catch (error) {
+      return this.unavailable(error?.code === "WECHAT_DEVTOOLS_LOGIN_REQUIRED" ? error.code : undefined);
     }
   }
 
@@ -129,6 +133,11 @@ class MiniProgramRunner {
       const { runtimeIdentity, currentPage, screenshot, runtimeOutput, console, network } = result;
       const evidence = {
         evidenceLevel, runtimeIdentity, currentPage, screenshot, runtimeOutput, console, network,
+        productId:runtimeIdentity.product,
+        ...(result.scenarioId && {scenarioId:result.scenarioId}),
+        ...(result.bridge && {bridge:result.bridge}),
+        ...(result.dom && {dom:result.dom}),
+        ...(result.accessibility && {accessibility:result.accessibility}),
         sourceSha: runtimeIdentity.sourceSha, buildId: runtimeIdentity.buildId, events: [...this.events],
       };
       const digest = crypto.createHash("sha256").update(JSON.stringify(evidence)).digest("hex");
@@ -145,16 +154,19 @@ async function runMiniProgram(input = {}, adapter = {}) {
   if (lock) await lock.acquire({runId:input.runId,worktreeId:input.worktreeId});
   try {
     const runner = new MiniProgramRunner(adapter, { timeoutMs: input.timeoutMs });
-    const imported = await runner.importProject({ sourceSha: input.sourceSha, buildId: input.buildId, ...input.import });
+    const imported = await runner.importProject({ ...input.import, sourceSha: input.sourceSha ?? input.import?.sourceSha,
+      buildId: input.buildId ?? input.import?.buildId });
     if (!imported.ok) return imported;
     for (const method of ["build", "relaunch", "act", "evaluate"]) {
       const result = await runner[method](input[method] || {});
       if (!result.ok) return result;
     }
-    return runner.observe();
+    return await runner.observe();
   } finally {
     await lock?.release();
   }
 }
 
-module.exports = { MINI_STATES, MiniProgramRunner, GlobalMiniProgramLock, runMiniProgram };
+const runWeChatScenario = (input, transports) => weChatScenario(runMiniProgram, input, transports);
+module.exports = { MINI_STATES, MiniProgramRunner, GlobalMiniProgramLock, runMiniProgram, runWeChatScenario,
+  requiresMiniBuild, verifyMiniBuilds };

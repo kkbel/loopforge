@@ -14,3 +14,13 @@ test('100 simulated builds retain three owned records and preserve foreign recor
   }
   assert.deepEqual(records.map(record=>record.id),['foreign',98,99,100]);
 });
+
+test("per-worktree builds, least-recently-used cache and live safety guards", () => {
+  const manager = new RetentionManager({now:()=>100,maxDiskBytes:12});
+  const records = Array.from({length:6},(_,i)=>({type:"build",id:i,owned:true,createdAt:i,worktreeId:`w${i%2}`}));
+  records.push({id:7,type:"cache",owned:true,lastUsedAt:0,bytes:10},{id:8,type:"cache",owned:true,lastUsedAt:1,bytes:10});
+  const plan = manager.plan(records);
+  assert.deepEqual(plan.actions.map(a=>a.id),[7]);
+  records[6].activeProcess = true;
+  assert.equal(manager.apply(plan,records).skipped,1);
+});

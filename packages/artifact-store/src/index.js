@@ -5,11 +5,36 @@ const crypto = require('node:crypto');
 const SCHEMA_VERSION = '1.0';
 
 function canonicalJson(value) {
-  return JSON.stringify(value, Object.keys(value).sort());
+  return JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])) : item);
 }
 
 function digestFor(content) {
   return crypto.createHash('sha256').update(content).digest('hex');
+}
+
+const invalid = code => Object.assign(new Error(code),{code});
+async function privateDirectory(parent,folder) {
+  await fs.mkdir(folder,{recursive:true,mode:0o700});
+  if (path.relative(await fs.realpath(parent),await fs.realpath(folder))!==path.relative(parent,folder)) {
+    throw invalid('UNSAFE_ARTIFACT_PATH');
+  }
+}
+
+// Publish complete objects atomically, without replacing another writer's
+// manifest. Identical bytes cannot silently inherit a different product.
+async function publish(file, bytes, validate) {
+  const tmp=`${file}.${crypto.randomUUID()}.tmp`;
+  await fs.writeFile(tmp,bytes,{flag:'wx',mode:0o600});
+  try {
+    await fs.link(tmp,file);
+  } catch (e) {
+    if (e.code!=='EEXIST') throw e;
+    if (!(await fs.lstat(file)).isFile()) throw invalid('UNSAFE_ARTIFACT_PATH');
+    await validate(await fs.readFile(file));
+  } finally {
+    await fs.unlink(tmp);
+  }
 }
 
 class ArtifactStore {
@@ -21,8 +46,8 @@ class ArtifactStore {
   }
 
   async init() {
-    await fs.mkdir(this.objectsRoot, { recursive: true });
-    await fs.mkdir(this.manifestsRoot, { recursive: true });
+    await privateDirectory(this.root,this.objectsRoot);
+    await privateDirectory(this.root,this.manifestsRoot);
     return this;
   }
 
@@ -40,17 +65,11 @@ class ArtifactStore {
     const buffer = Buffer.isBuffer(content) ? content : Buffer.from(String(content));
     const digest = digestFor(buffer);
     const destination = this.objectPath(digest);
-    await fs.mkdir(path.dirname(destination), { recursive: true });
-    try {
-      await fs.access(destination);
-    } catch {
-      const temporary = `${destination}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-      await fs.writeFile(temporary, buffer, { flag: 'wx', mode: 0o600 });
-      try { await fs.rename(temporary, destination); } catch (error) {
-        await fs.rm(temporary, { force: true });
-        if (error.code !== 'EEXIST') throw error;
-      }
-    }
+    await privateDirectory(this.root,path.dirname(destination));
+    await privateDirectory(this.root,this.manifestsRoot);
+    await publish(destination,buffer,prior=>{
+      if (digestFor(prior)!==digest) throw invalid('ARTIFACT_CONTENT_MISMATCH');
+    });
     const manifest = {
       schemaVersion: SCHEMA_VERSION,
       digest,
@@ -61,16 +80,16 @@ class ArtifactStore {
     };
     const manifestFile = this.manifestPath(digest);
     const serialized = `${JSON.stringify(manifest, null, 2)}\n`;
-    try {
-      await fs.writeFile(manifestFile, serialized, { flag: 'wx', mode: 0o600 });
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-    }
+    await publish(manifestFile,serialized,prior=>{
+      if (canonicalJson(JSON.parse(prior))!==canonicalJson(manifest)) throw invalid('ARTIFACT_MANIFEST_CONFLICT');
+    });
     return manifest;
   }
 
   async get(digest) {
-    return fs.readFile(this.objectPath(digest));
+    const data=await fs.readFile(this.objectPath(digest));
+    if (digestFor(data)!==digest) throw invalid('ARTIFACT_CONTENT_MISMATCH');
+    return data;
   }
 
   async readManifest(digest) {
