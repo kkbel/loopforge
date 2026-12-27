@@ -35,3 +35,29 @@ test('doctor creates usable external state and artifact roots', async () => {
   await fs.rm(repo, { recursive: true, force: true });
   await fs.rm(state, { recursive: true, force: true });
 });
+
+test('all commands reject internal state, artifact and escaping run paths before writing', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lf-layout-'));
+  t.after(() => fs.rm(root, {recursive:true, force:true}));
+  const repoRoot = path.join(root, 'repo');
+  await fs.mkdir(path.join(repoRoot, '.git'), {recursive:true});
+  const stateRoot = path.join(root, 'external');
+  const internal = path.join(repoRoot, 'state');
+  const alias = path.join(root,'alias');
+  await fs.symlink(repoRoot, alias, 'junction');
+  const {commandResult} = require('../dist');
+  for (const command of ['bootstrap','journal','status','gc','run','loop','resume','finalize','worktree','evolve']) {
+    for (const opts of [{stateRoot:internal}, {artifactRoot:internal}, {stateRoot:path.join(alias,'state')}]) {
+      await assert.rejects(commandResult(command, {repoRoot,stateRoot,...opts}), {code:'STATE_ROOT_INSIDE_REPOSITORY'});
+    }
+  }
+  for (const run of ['../escape', '..\\escape', 'a/b', '', 'a:b']) {
+    await assert.rejects(commandResult('bootstrap', {repoRoot,stateRoot,run}), {code:'INVALID_RUN_ID'});
+  }
+  assert.deepEqual(await fs.readdir(repoRoot), ['.git']);
+  await assert.rejects(fs.stat(stateRoot), {code:'ENOENT'});
+  await fs.mkdir(stateRoot);
+  await fs.symlink(root, path.join(stateRoot, 'runs'), 'junction');
+  await assert.rejects(commandResult('bootstrap', {repoRoot,stateRoot,run:'escape'}), {code:'UNSAFE_STATE_PATH'});
+  assert.deepEqual(await fs.readdir(stateRoot), ['runs']);
+});

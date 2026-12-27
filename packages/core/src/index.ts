@@ -232,4 +232,3 @@ export class HarnessStateMachine<Context extends Record<string, unknown>> {
 export function allowedTransitions(state: HarnessState): readonly HarnessState[] {
   return TRANSITIONS[state];
 }
-

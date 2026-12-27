@@ -1,3 +1,6 @@
+import { Ajv2020 } from "ajv/dist/2020.js";
+import { schemas } from "./json-schema.js";
+
 /** Stable envelope context shared by every public contract. */
 export interface ContractContext {
   schemaVersion: string;
@@ -90,7 +93,6 @@ export interface EvidenceEnvelope extends ContractEnvelope {
   createdAt: string;
 }
 
-import { ERROR_CODES } from './constants.js';
 import type { ErrorCode } from './constants.js';
 export type { ErrorCode } from './constants.js';
 
@@ -130,23 +132,11 @@ export interface BehaviorVersion extends ContractEnvelope {
 
 export type Contract = Intent | Action | Observation | Assertion | EvidenceEnvelope | Failure | ResourceLease | BehaviorVersion;
 
-const REQUIRED_CONTEXT = [
-  "schemaVersion",
-  "correlationId",
-  "idempotencyKey",
-  "sourceSha",
-  "buildId",
-  "environment",
-  "toolVersions",
-  "kind"
-] as const;
-
-const hasNonEmptyString = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+const ajv = new Ajv2020({ allErrors: true, ownProperties: true });
+const validators = new Map(Object.entries(schemas).map(([kind, schema]) => [kind, ajv.compile(schema)]));
 
 export function isCompatibleSchemaVersion(value: unknown, supportedMajor = 1): boolean {
-  if (!hasNonEmptyString(value)) return false;
-  const match = /^(\d+)\.(\d+)$/.exec(value);
-  return match !== null && Number(match[1]) === supportedMajor;
+  return typeof value === "string" && /^\d+\.\d+$/.test(value) && value.split(".")[0] === String(supportedMajor);
 }
 
 export interface ValidationResult {
@@ -155,55 +145,22 @@ export interface ValidationResult {
 }
 
 export function validateContract(value: unknown): ValidationResult {
-  const errors: string[] = [];
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return { valid: false, errors: ["contract must be an object"] };
   }
-  const object = value as Record<string, unknown>;
-  for (const field of REQUIRED_CONTEXT) {
-    if (!(field in object)) errors.push(`missing required field: ${field}`);
+  const { kind } = value as Record<string, unknown>;
+  const validate = typeof kind === "string" && validators.get(kind);
+  if (!validate) {
+    return { valid: false, errors: [`kind must be one of: ${[...validators.keys()].join(", ")}`] };
   }
-  if (!isCompatibleSchemaVersion(object.schemaVersion)) errors.push("schemaVersion must use a supported major version (1.x)");
-  for (const field of ["correlationId", "idempotencyKey", "sourceSha", "buildId", "environment"]) {
-    if (!hasNonEmptyString(object[field])) errors.push(`${field} must be a non-empty string`);
-  }
-  if (!object.toolVersions || typeof object.toolVersions !== "object" || Array.isArray(object.toolVersions)) errors.push("toolVersions must be an object");
-  const kind = object.kind;
-  const kinds: ContractKind[] = ["intent", "action", "observation", "assertion", "evidence", "failure", "resource-lease", "behavior-version"];
-  if (!kinds.includes(kind as ContractKind)) errors.push(`kind must be one of: ${kinds.join(", ")}`);
-  if (kind === "intent") {
-    if (!hasNonEmptyString(object.name)) errors.push("intent.name must be a non-empty string");
-    if (!hasNonEmptyString(object.goal)) errors.push("intent.goal must be a non-empty string");
-  }
-  if (kind === "action" && !hasNonEmptyString(object.action)) errors.push("action.action must be a non-empty string");
-  if (kind === "observation") {
-    if (!["started", "succeeded", "failed", "unavailable"].includes(object.status as string)) errors.push("observation.status is invalid");
-    if (!hasNonEmptyString(object.observedAt)) errors.push("observation.observedAt must be a non-empty string");
-    if (!["code-static", "h5-runtime", "virtual-shell", "mini-runtime", "app-runtime-placeholder", "real-device", "production"].includes(object.evidenceLevel as string)) errors.push("observation.evidenceLevel is invalid");
-    if (!("data" in object)) errors.push("observation.data is required");
-  }
-  if (kind === "assertion" && !hasNonEmptyString(object.assertionId)) errors.push("assertion.assertionId must be a non-empty string");
-  if (kind === "evidence") {
-    if (!Array.isArray(object.artifacts)) errors.push("evidence.artifacts must be an array");
-    if (!["pass", "fail", "unavailable"].includes(object.verdict as string)) errors.push("evidence.verdict is invalid");
-    if (!hasNonEmptyString(object.createdAt)) errors.push("evidence.createdAt must be a non-empty string");
-  }
-  if (kind === "failure") {
-    if (!(ERROR_CODES as readonly string[]).includes(object.code as string)) errors.push("failure.code is invalid");
-    if (!hasNonEmptyString(object.message)) errors.push("failure.message must be a non-empty string");
-    if (typeof object.retryable !== "boolean") errors.push("failure.retryable must be boolean");
-  }
-  if (kind === "resource-lease") {
-    if (!hasNonEmptyString(object.leaseId)) errors.push("resource-lease.leaseId must be a non-empty string");
-    if (!["active", "idle", "quarantine", "archived", "deleted"].includes(object.status as string)) errors.push("resource-lease.status is invalid");
-    if (object.status === "deleted") errors.push("resource-lease cannot transition directly to deleted");
-    if (!hasNonEmptyString(object.owner)) errors.push("resource-lease.owner must be a non-empty string");
-  }
-  if (kind === "behavior-version") {
-    for (const field of ["behaviorId", "version", "digest"]) if (!hasNonEmptyString(object[field])) errors.push(`behavior-version.${field} must be a non-empty string`);
-    if (!["candidate", "evaluated", "promoted", "rejected", "rolled-back"].includes(object.status as string)) errors.push("behavior-version.status is invalid");
-  }
-  return { valid: errors.length === 0, errors };
+  if (validate(value)) return { valid: true, errors: [] };
+  const errors = (validate.errors ?? []).map((error) => {
+    if (kind === "resource-lease" && error.instancePath === "/status" && (value as ResourceLease).status === "deleted") {
+      return "resource-lease cannot transition directly to deleted";
+    }
+    return `${kind}${error.instancePath} ${error.message}`;
+  });
+  return { valid: false, errors };
 }
 
 export function assertValidContract(value: unknown): asserts value is Contract {
@@ -212,4 +169,3 @@ export function assertValidContract(value: unknown): asserts value is Contract {
 }
 
 export * from './json-schema.js';
-

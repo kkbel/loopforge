@@ -10,9 +10,11 @@
       "types": "./dist/src/index.d.ts",
       "import": "./dist/src/index.js"
     },
-    "./json-schema": "./dist/json-schema.js"
+    "./json-schema": "./dist/src/json-schema.js"
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "pnpm build && node --test dist/test/*.test.js"
@@ -20,5 +22,8 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "ajv": "^8.20.0"
   }
 }
