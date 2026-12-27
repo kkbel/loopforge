@@ -55,7 +55,7 @@ test("dual builds require separate products and artifacts at one clean source re
   assert.equal((await verifyMiniBuilds([first])).ok, false);
 });
 
-test("expired login before refresh stops the project and every fallback", async t => {
+test("expired login before compiling stops the project and every fallback", async t => {
   const target = setup(t)();
   const calls = [];
   let checked = false;
@@ -89,25 +89,30 @@ test("MCP failure and HTTP timeout remain unavailable and native fallbacks stay 
   assert.equal(result.errorCode, "WECHAT_DEVTOOLS_LOGIN_REQUIRED");
 });
 
-test("a cached response, wrong product, missing ARIA label or simulated capture cannot certify a run", async t => {
-  const target = {...setup(t)(), accessibilitySelector:".menu"};
-  for (const mode of ["stale", "cross", "missing-label", "fixture"]) {
+test("a wrong route, cached response, wrong product, missing ARIA label or simulated capture cannot certify a run", async t => {
+  const target = {...setup(t)(), accessibilitySelector:".menu", networkPath:"/api/status"};
+  for (const mode of ["wrong-page", "stale", "cross", "wrong-path", "missing-label", "fixture"]) {
     let refreshed = false;
     let screenshots = 0;
     const callTool = (name, args) => {
       switch (name) {
         case "check_wechatide_status": return {loginExpired:false, skillVersion:"1.0"};
-        case "simulator_refresh": refreshed = true; return {success:true};
+        case "simulator_open_page":
+          assert.equal(args.page, "pages/index");
+          refreshed = true;
+          return {success:true, page:mode === "wrong-page" ? "pages/other" : args.page};
         case "automation_element_action":
           if (args.action === "size") return {width:390, height:844};
           assert.equal(args.name, "aria-label");
           assert.equal(args.selector, ".menu");
-          return {value:mode === "missing-label" ? "" : "Menu"};
+          return {content:[{type:"text", text:mode === "missing-label" ? "" : "菜单"}]};
         case "automation_runtime_info": return {currentPage:{path:"pages/index"}};
         case "automation_wx_api": return {result:{miniProgram:{appId:target.appId, envVersion:"develop"}}};
         case "get_simulator_network": {
           const appId = mode === "cross" ? "another" : target.appId;
-          const detail = {url:`${target.apiOrigin}/api/status?appId=${appId}`, status:200};
+          assert.equal(args.command, "grep /api/status");
+          const endpoint = mode === "wrong-path" ? "/api/statuses" : "/api/status";
+          const detail = {url:`${target.apiOrigin}${endpoint}?appId=${appId}`, status:200};
           return refreshed || mode === "stale" ? "--\n" + JSON.stringify({type:"HTTP_RESPONSE", detail}) : "";
         }
         case "get_simulator_console": return {content:[]};

@@ -37,7 +37,12 @@ function unpack(result, raw = false) {
   let value = result.structuredContent ?? result.content?.map?.(item => item.text).join("\n") ?? result;
   if (typeof value === "string" && !raw) value = JSON.parse(value);
   requireProbe(value !== false && value?.success !== false && value?.ok !== false && !value?.error && !value?.simulated);
-  if (raw && typeof value !== "string") value = value.output ?? value.result;
+  if (raw === "attribute") {
+    // The official MCP returns a bare text block for attributes. Other transports
+    // can wrap the same scalar in an object or a JSON string.
+    if (typeof value === "string" && /^[{"]/.test(value.trim())) value = JSON.parse(value);
+    if (typeof value !== "string") value = value.attribute ?? value.value ?? value.result;
+  } else if (raw && typeof value !== "string") value = value.output ?? value.result;
   return value;
 }
 
@@ -46,7 +51,7 @@ function responseLines(output) {
   return output.split(/\r?\n/).map(line => line.replace(/^\d+:/, "").trim()).filter(line => line && line !== "--");
 }
 
-function readNetwork(output, before, build) {
+function readNetwork(output, before, build, networkPath) {
   const network = [];
   for (const line of responseLines(output)) {
     if (before.has(line)) continue;
@@ -54,7 +59,7 @@ function readNetwork(output, before, build) {
     if (entry.type !== "HTTP_RESPONSE") continue;
     const {url, status} = entry.detail;
     const target = new URL(url);
-    if (target.origin !== build.apiOrigin) continue;
+    if (target.origin !== build.apiOrigin || (networkPath && target.pathname !== networkPath)) continue;
     requireProbe(target.searchParams.getAll("appId").every(id => id === build.appId));
     requireProbe(Number.isInteger(status) && status >= 200 && status < 400);
     // Discard headers, raw request/response bodies, query parameters and dynamic path identifiers.
@@ -75,7 +80,9 @@ function runtimeAdapter(input, build, runtime, transport) {
     options.signal.throwIfAborted();
     return unpack(response, raw);
   };
-  const networkLog = options => call("get_simulator_network", {command:"grep HTTP_RESPONSE"}, options, true);
+  const networkLog = options => call("get_simulator_network", {
+    command:"grep " + (input.networkPath || "HTTP_RESPONSE"),
+  }, options, true);
   return {
     simulated:transport.simulated === true,
     async loginStatus(_, options) {
@@ -88,13 +95,15 @@ function runtimeAdapter(input, build, runtime, transport) {
     async import(_, options) {
       const result = await call("project_import", {}, options);
       requireProbe(result.success && (!result.projectPath || path.resolve(result.projectPath) === path.resolve(project)));
-      const opened = await call("open_project_window", {windowMode:"liteMode"}, options);
+      const opened = await call("open_project_window", {windowMode:input.windowMode || "liteMode"}, options);
       requireProbe(opened.success);
     },
     async build(_, options) {
       previousNetwork = new Set(responseLines(await networkLog(options)));
-      const response = await call("simulator_refresh", {}, options);
-      requireProbe(response.success);
+      // Refreshing an uninitialized simulator can leave the DevTools welcome
+      // screen in place. Compile the explicit page, including subpackage routes.
+      const response = await call("simulator_open_page", {page:route, scene:1001}, options);
+      requireProbe(response.success && response.page === route);
     },
     async relaunch(_, options) {
       const response = await call("automation_navigate", {action:"reLaunch", url:"/" + route}, options);
@@ -109,10 +118,9 @@ function runtimeAdapter(input, build, runtime, transport) {
       requireProbe(account.result?.miniProgram?.appId === build.appId && account.result.miniProgram.envVersion === "develop");
       if (input.accessibilitySelector) {
         const selector = input.accessibilitySelector;
-        const response = await call("automation_element_action", {
+        const label = await call("automation_element_action", {
           action:"attribute", selector, name:"aria-label", waitForSelector:selector,
-        }, options);
-        const label = response.attribute ?? response.value ?? response.result;
+        }, options, "attribute");
         requireProbe(typeof label === "string" && label.trim().length > 0);
         accessibility = {selector, ariaLabel:label};
       }
@@ -121,7 +129,7 @@ function runtimeAdapter(input, build, runtime, transport) {
       const page = await call("automation_runtime_info", {action:"currentPage"}, options);
       const currentPage = page.currentPage?.path;
       requireProbe(currentPage === route);
-      const network = readNetwork(await networkLog(options), previousNetwork, build);
+      const network = readNetwork(await networkLog(options), previousNetwork, build, input.networkPath);
       const errors = await call("get_simulator_console", {command:"grep -i error"}, options, true);
       requireProbe(typeof errors === "string" && !errors.trim());
       const folder = await fs.mkdtemp(path.join(input.stateRoot, "mini-program-runner", "shot-"));
@@ -153,6 +161,8 @@ async function weChatScenario(run, input = {}, transports = {}) {
   const fail = (errorCode = "UNAVAILABLE_NATIVE_PROBE") =>
     ({ok:false, status:"unavailable", state:"unavailable", evidenceLevel:"code-static", errorCode, attempts});
   if (typeof input.stateRoot !== "string" || !path.isAbsolute(input.stateRoot) || !/^\/?[\w-]+(?:\/[\w-]+)+$/.test(input.route || "") ||
+    (input.networkPath !== undefined && !/^\/[\w-]+(?:\/[\w-]+)*$/.test(input.networkPath)) ||
+    (input.windowMode !== undefined && !["liteMode", "fullMode"].includes(input.windowMode)) ||
     !input.selector || typeof input.selector !== "string") return fail("MINI_CONFIG_INVALID");
   const checked = await verifyMiniBuilds([input]);
   if (!checked.ok) return fail(checked.errorCode);

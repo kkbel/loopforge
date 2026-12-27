@@ -39,9 +39,10 @@ if (requiresMiniBuild(changes)) {
 const {runWeChatScenario} = require("@loopforge/mini-program-runner");
 const result = await runWeChatScenario({
   ...target,
-  stateRoot, runId, worktreeId, scenarioId: "guest-home",
-  skillVersion, route: "/pages/index", selector: ".page",
-  accessibilitySelector: ".open-menu",
+  stateRoot, runId, worktreeId, scenarioId: "manual-phone-guest",
+  skillVersion, route: "/pages/auth/manual-phone", selector: ".manual-page",
+  accessibilitySelector: ".phone-input",
+  networkPath: "/api/mini-program/public-config", windowMode: "liteMode",
   timeoutMs: 30000,
 }, {
   callTool: (name, args, {signal}) =>
@@ -50,11 +51,13 @@ const result = await runWeChatScenario({
 if (!result.ok) throw new Error(result.errorCode);
 ```
 
-`stateRoot` 是所有 worktree 共用的外部绝对路径。锁从登录预检覆盖到最终观察完成。导入、刷新及 `reLaunch` 前均检查登录态。过期时立即返回 `WECHAT_DEVTOOLS_LOGIN_REQUIRED`，由操作者恢复授权后重新执行。不会自动切换账号、修改开发者工具设置或退出已有进程。
+`stateRoot` 是所有 worktree 共用的外部绝对路径。锁从登录预检覆盖到最终观察完成。导入、编译及 `reLaunch` 前均检查登录态。过期时立即返回 `WECHAT_DEVTOOLS_LOGIN_REQUIRED`，由操作者恢复授权后重新执行。不会自动切换账号、修改开发者工具设置或退出已有进程。
+
+冷启动时先用 `simulator_open_page` 指定目标页面与场景 1001，确认编译返回的页面一致，再 `reLaunch` 到同一路由。单独刷新可能停在开发者工具欢迎页。`windowMode` 默认为 `liteMode`，也支持 `fullMode`。请导入独立副本，避免 IDE 改写原构建缓存。首次导入如果改写了 `project.config.json`，原始包摘要失效，不能把新摘要当作原包继续验收。
 
 按顺序尝试已配置的官方 MCP、`cliPath` 指定的绝对路径 `wechatide`、`callHttp`、`automator`、`uniAutomator`，每个通道至多一次。`callHttp` 采用与 `callTool` 相同的调用约定；两种 automator 由项目按 `loginStatus/health/import/build/relaunch/act/evaluate/observe` 协议注入，并在 `health` 返回对应的 `miniprogram-automator` 或 `uni-automator`。适配器须响应 `AbortSignal`。`attempts` 按顺序记录每个通道和证据等级。缺探针、超时、页面未出现或 AppID 不符返回 `UNAVAILABLE_NATIVE_PROBE`；模拟结果只能提供 `code-static`。H5、VirtualShell、API 响应和欢迎页截图均不构成小程序通过。
 
-官方工具通道读取原生页面路由、元素尺寸及 `getAccountInfoSync`，校验开发版身份，要求刷新后有来自预期 API 源的新成功响应、控制台错误过滤无匹配、截图文件可读且构建摘要不变。返回 `evidenceLevel: "mini-runtime"`、`evidence` 与其摘要。网络记录去掉查询参数、请求头和响应正文。原始截图保存在证据对象中，应交给受限的 artifact store，不直接作为 MCP 文本输出。
+官方工具通道读取原生页面路由、元素尺寸及 `getAccountInfoSync`，校验开发版身份，要求编译后有来自预期 API 源的新成功响应、控制台错误过滤无匹配、截图文件可读且构建摘要不变。可指定 `networkPath` 限定网络探针到单一接口路径，不带域名、查询串和通配符。旧日志和其他接口的成功响应均不能满足该要求。返回 `evidenceLevel: "mini-runtime"`、`evidence` 与其摘要。网络记录去掉查询参数、请求头和响应正文。原始截图保存在证据对象中，应交给受限的 artifact store，不直接作为 MCP 文本输出。
 
 `accessibilitySelector` 用于读取实际元素的 `aria-label`，缺失时该场景失败。省略此项时不会编造无障碍记录，独立 verifier 的无障碍层也不能因此通过。`mini-runtime` 是证据来源，签名验收仍需独立 verifier 对照受保护的期望值。
 
@@ -62,6 +65,8 @@ if (!result.ok) throw new Error(result.errorCode);
 
 在隔离的双产品测试项目中，两个开发包完成完整构建并通过摘要和身份校验，产品测试 131 项通过。两个本地 API 均能为对应产品返回公开配置，交叉 AppID 被拒绝。标准版经官方 MCP 在模拟器内验证了游客首页和个人中心的导航、运行时身份、元素尺寸、网络、控制台错误过滤及截图。首次冷启动超时单独记为失败。
 
-第二产品的首页 WXML / WXSS 单文件编译成功，但 `simulator_open_page` 和 `simulator_refresh` 分别超时。确认两个 AppID 均在登录账号的管理列表内、基础库版本相同、独立短路径单窗口复测后，`automation_runtime_info(currentPage)` 仍返回 `timeout waiting for automator response`，截图停在欢迎页，判定 `UNAVAILABLE_NATIVE_PROBE`。标准版也未获得原生无障碍标签。本次记录是官方 MCP 的直接观察，未获得两产品全层签名验收，不涉及真机、上传、提审或发布。
+第二产品首次启动停在欢迎页，判定 `UNAVAILABLE_NATIVE_PROBE`。复测改用已有 `aria-label` 的游客手机号表单。首次编译和 `reLaunch` 后的截图不同，首次视觉比对失败。按相同导航顺序独立采集基准并在复验前固定后，第二产品的开发版身份、路由、控件尺寸、手机号无障碍标签、公开配置接口、控制台及截图通过验收。`scripts/verify-isolated.cjs` 在禁网、只读、非 root 容器内复核了六层结果和签名。
+
+基准由受信任的运行方在验收采集前固定。候选构建必须重新绑定产物和证据，不能用候选截图更新期望。这里使用代理逐步调用官方 MCP 并转交脱敏响应；没有证明独立无人值守运行、短信或业务登录、登录后页面、真机、上传、提审或发布。
 
 执行 `pnpm --filter @loopforge/mini-program-runner test` 可回归门禁、互斥、登录失效及失败分支，单元测试不替代运行时验收。
