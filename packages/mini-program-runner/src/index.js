@@ -10,7 +10,7 @@ function validObservation(observation, expected, probe) {
   if (!identity || !IDENTITY_FIELDS.every(key => present(identity[key]))) return false;
   if (identity.runtime !== probe || !NATIVE_PROBES.has(probe)) return false;
   if (IDENTITY_FIELDS.some(key => expected[key] !== undefined && expected[key] !== identity[key])) return false;
-  if (!/^[a-f0-9]{40,64}$/i.test(identity.sourceSha) || !/^[a-f0-9]{64}$/i.test(identity.artifactSha)) return false;
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(identity.sourceSha) || !/^[a-f0-9]{64}$/i.test(identity.artifactSha)) return false;
   if (!URL.canParse(identity.apiOrigin) || !/^https?:$/.test(new URL(identity.apiOrigin).protocol)) return false;
   return present(observation.currentPage) && !/^https?:/i.test(observation.currentPage) &&
     (present(observation.screenshot) || present(observation.runtimeOutput)) &&
@@ -39,7 +39,8 @@ class MiniProgramRunner {
         controller.signal.addEventListener("abort", () => reject(new Error("MINI_RUNTIME_TIMEOUT")), { once: true });
       });
       const result = await Promise.race([this.adapter[method](input, { signal: controller.signal }), timedOut]);
-      if (result === false || result?.ok === false || result?.errorCode || result?.status === "unavailable") {
+      if (result === false || result?.ok === false || result?.errorCode || result?.code || result?.error ||
+          ["failed", "fail", "unavailable"].includes(result?.status)) {
         throw new Error("UNAVAILABLE_NATIVE_PROBE");
       }
       return result;

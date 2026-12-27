@@ -43,9 +43,15 @@ test("rejects missing pages, missing metadata, mismatched identity and absent ou
 });
 
 test("bounded probe timeout and reported adapter errors fail closed", async () => {
-  for (const build of [() => new Promise(() => {}), () => ({ ok: false }), () => { throw new Error("timeout"); }]) {
+  for (const build of [() => new Promise(() => {}), () => ({ ok: false }), () => ({ code: "MINI_RUNTIME_TIMEOUT" }),
+    () => ({ status: "failed" }), () => { throw new Error("timeout"); }]) {
     assertUnavailable(await runMiniProgram({ timeoutMs: 15 }, { ...fixture(), build }));
   }
+});
+
+test("a malformed source digest cannot identify a native build", async () => {
+  const runtimeIdentity = { ...identity, sourceSha: "a".repeat(41) };
+  assertUnavailable(await runMiniProgram({}, { ...fixture(), observe: () => ({ ...observation, runtimeIdentity }) }));
 });
 
 test("an explicit simulated adapter only proves protocol execution", async () => {
