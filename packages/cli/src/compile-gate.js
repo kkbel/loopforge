@@ -13,7 +13,8 @@ async function miniGate(adapter,context,observation) {
   const project=adapter.miniProducts || ['src/pages.json','pages.json','miniprogram/src/pages.json']
     .some(file=>fs.existsSync(path.join(root,file)));
   if (!project) return;
-  const git=async args=>(await exec('git',['-C',root,...args],{
+  const platform=process.platform==='win32' ? ['-c','core.longpaths=true'] : [];
+  const git=async args=>(await exec('git',[...platform,'-C',root,...args],{
     windowsHide:true,signal:context.signal,maxBuffer:8*1024*1024,
   })).stdout;
   let changes;

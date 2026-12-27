@@ -79,6 +79,7 @@ test('binds the cold capture, never the HMR capture, and rejects identity change
     verifier:{run:input=>({verdict:'pass',signed:true,...input})}}).run();
   assert.deepEqual((await execute(cold)).result.verdict.artifactDigests,['cold']);
   assert.equal((await execute()).errorCode,'CLEAN_CONTEXT_CAPTURE_REQUIRED');
+  assert.equal((await execute({...cold,artifactDigests:['cold','warm']})).errorCode,'CLEAN_CONTEXT_CAPTURE_REUSED');
   for (const field of ['buildId','sourceSha','evidenceLevel']) {
     assert.equal((await execute({...cold,[field]:'other'})).errorCode,'CLEAN_CONTEXT_BINDING_MISMATCH');
   }

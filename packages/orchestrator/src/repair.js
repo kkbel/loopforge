@@ -55,7 +55,10 @@ function charge(run, tokens = 0, bytes = 0) {
 }
 
 function git(root, ...args) {
-  const result = execFileSync('git', ['-c','core.hooksPath=','-c','core.autocrlf=false',...args], {
+  // The private worktree prefix can push otherwise valid files past MAX_PATH.
+  // Set this per invocation, including restore and removal, not in user config.
+  const platform = process.platform === 'win32' ? ['-c','core.longpaths=true'] : [];
+  const result = execFileSync('git', ['-c','core.hooksPath=','-c','core.autocrlf=false',...platform,...args], {
     cwd: root, encoding:'utf8', timeout:30000, windowsHide:true, stdio:['ignore','pipe','pipe'],
   });
   return result.trimEnd();

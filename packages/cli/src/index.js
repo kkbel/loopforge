@@ -6,7 +6,7 @@ const packs = require('@loopforge/client-packs');
 const mcp = require('@loopforge/mcp-server');
 const { ResourceManager, gitWorktreeIdentity } = require('@loopforge/resource-manager');
 const { Orchestrator, classifyFailure } = require('@loopforge/orchestrator');
-const { Verifier, sha256 } = require('@loopforge/verifier');
+const { Verifier, LivePolicyVerifier, sha256 } = require('@loopforge/verifier');
 const { EvolutionEngine } = require('@loopforge/evolution-engine');
 const { miniGate, validateBuilds } = require('./compile-gate');
 const fs = require('node:fs/promises');
@@ -144,6 +144,43 @@ function operatorModule(paths) {
   return require(resolved);
 }
 
+// Guard writable destinations before even bootstrap can create a state
+// directory, journal or checkpoint underneath a live signing directory.
+function checkLiveDestinations(paths) {
+  const { LOOPFORGE_LIVE_POLICY: policy, LOOPFORGE_LIVE_POLICY_SHA: pin,
+    LOOPFORGE_TRUST_ROOT: trust, LOOPFORGE_VERIFIER_MANIFEST_SHA: frozen } = process.env;
+  if (policy === undefined && pin === undefined) return;
+  if (frozen !== undefined) throw error('VERIFIER_POLICY_CONFLICT');
+  if (!policy || !trust || !path.isAbsolute(policy) || !path.isAbsolute(trust) || !/^[a-f0-9]{64}$/.test(pin)) {
+    throw error('VERIFIER_LIVE_POLICY_INVALID');
+  }
+  const reserved = [policy,trust].map(state.canonical);
+  for (const dir of [paths.repoRoot,paths.stateRoot,paths.artifactRoot].map(state.canonical)) {
+    if (reserved.some(root => state.isWithin(dir,root) || state.isWithin(root,dir))) {
+      throw error('VERIFIER_TRUST_OVERLAP');
+    }
+  }
+}
+
+function verifierForRun(paths,checkpoint) {
+  const trustRoot = process.env.LOOPFORGE_TRUST_ROOT;
+  const manifestSha = process.env.LOOPFORGE_VERIFIER_MANIFEST_SHA;
+  const livePolicy = process.env.LOOPFORGE_LIVE_POLICY;
+  const livePolicySha = process.env.LOOPFORGE_LIVE_POLICY_SHA;
+  if (livePolicy !== undefined || livePolicySha !== undefined) {
+    if (manifestSha !== undefined) throw error('VERIFIER_POLICY_CONFLICT');
+    const verifier = new LivePolicyVerifier({...paths,trustRoot,livePolicy,livePolicySha,productId:checkpoint.productId});
+    const pin = verifier.validatePolicy();
+    if (checkpoint.livePolicyBinding !== undefined ? checkpoint.livePolicyBinding !== pin : checkpoint.state !== 'prepare') {
+      throw error('VERIFIER_LIVE_POLICY_CHANGED');
+    }
+    checkpoint.livePolicyBinding = pin;
+    return verifier;
+  }
+  if (checkpoint.livePolicyBinding !== undefined) throw error('VERIFIER_LIVE_POLICY_CHANGED');
+  return trustRoot && manifestSha ? new Verifier({...paths,trustRoot,manifestSha}) : undefined;
+}
+
 async function execute(command,paths,options) {
   const maxIterations = Number(options.maxIterations ?? (command === 'loop' ? 3 : 1));
   if (!Number.isSafeInteger(maxIterations) || maxIterations < 1 || maxIterations > 100) throw error('INVALID_BUDGET');
@@ -154,9 +191,7 @@ async function execute(command,paths,options) {
   if (options.scenario && checkpoint.scenario && checkpoint.scenario !== options.scenario) throw error('SCENARIO_MISMATCH');
   const revision = JSON.stringify(checkpoint);
   checkpoint.scenario ??= options.scenario ?? null;
-  const trustRoot = process.env.LOOPFORGE_TRUST_ROOT;
-  const manifestSha = process.env.LOOPFORGE_VERIFIER_MANIFEST_SHA;
-  const verifier = trustRoot && manifestSha ? new Verifier({...paths,trustRoot,manifestSha}) : undefined;
+  const verifier = verifierForRun(paths,checkpoint);
   const adapter = operatorModule(paths);
   const runner = typeof adapter.run === 'function' ? async context => {
     const request={...context,repoRoot:context.repoRoot ?? paths.repoRoot,artifactRoot:paths.artifactRoot,
@@ -236,6 +271,7 @@ async function finalize(paths,options) {
 }
 async function commandResult(command, options = {}) {
   const paths = resolvePaths(options);
+  checkLiveDestinations(paths);
   const safety = environmentSafety(options);
   if (!safety.ok && command !== 'doctor') throw error(safety.errorCode);
   if (command === 'doctor') return doctor(options);

@@ -7,6 +7,55 @@ script to pick the pin, public key, signing key, expected values or executable.
 The [verifier contract](../packages/verifier/README.md) describes the capture
 format and expectations.
 
+## Pin expectations before a live H5 run
+
+When a cold capture does not yet exist, the operator can freeze **only its
+digest list later**. Provision an external absolute `policy.json` file before
+launch using the trusted installation:
+
+```js
+const { createManifest } = require("@loopforge/verifier");
+const policy = createManifest({
+  sourceSha, buildId, productId, evidenceLevel: "h5-runtime",
+  artifactDigests: [], expected: { scenarios },
+});
+fs.writeFileSync(policyPath, JSON.stringify(policy), { flag: "wx", mode: 0o600 });
+// Record policy.manifestSha independently in the trusted launch configuration.
+```
+
+Each scene has a unique name, a `route` (pathname plus hash), `network`,
+`bridge`, `dom`, `accessibility` and a reference `visualSha`. Establish these
+expectations independently of the candidate and its runtime capture.
+Set `LOOPFORGE_LIVE_POLICY` to the absolute policy file path and
+`LOOPFORGE_LIVE_POLICY_SHA` to the independently recorded `policy.manifestSha`.
+This is the manifest's internal digest, not a hash of the entire JSON file.
+Unset `LOOPFORGE_VERIFIER_MANIFEST_SHA`: the live and frozen modes are
+mutually exclusive. Set `LOOPFORGE_TRUST_ROOT` to a dedicated operator
+directory containing only `signer.pem`. Keep this directory and `policy.json`
+separate from each other, the repository, state root and evidence store.
+Use a fresh signing directory per independent collection. Do not put the
+operator's public key, binding file or runner in it.
+
+`run`, `loop` and `resume` validate the policy before calling the runner.
+The checkpoint binds the policy pin and resolved paths. Changing modes, roots
+or expectations at resume requires another run. The trusted collector must
+use the cold context and return one unique stored artifact digest per scene.
+The `LivePolicyVerifier` SDK also supports `validatePolicy()` before dispatch
+and `run(binding)` at capture time. Neither method accepts caller-supplied
+expectations. It rechecks the pin and evaluator, validates object bytes,
+metadata, product, source, build, routes and complete scene membership, then
+creates `trustRoot/manifest.json` exclusively. Only `artifactDigests` and the
+resulting manifest digest change.
+
+The unchanged evaluator decides all layers and signs only a pass. An identical
+set of digests can be replayed after a restart. A different set cannot replace
+the original, including after a layer failure. For isolated replay below,
+use the newly frozen **manifest** digest, not the initial live policy pin.
+Independently reconstruct it with `createManifest({...policy, artifactDigests})`
+using the trusted capture receipt. Verify the signature and binding before
+accepting a result. The live mode validates bytes and policy; it still depends
+on an independent collector for capture provenance and OS isolation for keys.
+
 ## Requirements
 
 - A trusted local Docker daemon with `node:22-bookworm` already present;

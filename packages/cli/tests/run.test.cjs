@@ -72,6 +72,44 @@ test('a new CLI process resumes at verification without replaying the runner',as
   assert.equal(fs.readFileSync(calls,'utf8'),'x');
   assert.equal(invoke(2,'resume','--run','continuation').errorCode,'RUN_FINALIZED');
 });
+test('live H5 resume pins the policy across processes and freezes only the cold artifact',async t=>{
+  const {invoke,env,publicKey}=await fixture(t);
+  const trust=env.LOOPFORGE_TRUST_ROOT;
+  const manifest=path.join(trust,'manifest.json');
+  fs.unlinkSync(manifest);
+  delete env.LOOPFORGE_VERIFIER_MANIFEST_SHA;
+  const policy=path.join(path.dirname(trust),'policy.json');
+  const binding={productId:'demo',sourceSha:'b'.repeat(40),buildId:'app',evidenceLevel:'h5-runtime'};
+  const scene={network:[{url:'/api/me',status:200}],bridge:[],dom:{heading:'Me'},accessibility:{role:'heading'}};
+  const expected={scenarios:{profile:{...scene,route:'/#/me',visualSha:sha256('test image')}}};
+  const frozen=createManifest({...binding,expected});
+  fs.writeFileSync(policy,JSON.stringify(frozen));
+  env.LOOPFORGE_LIVE_POLICY=policy;
+  env.LOOPFORGE_LIVE_POLICY_SHA=frozen.manifestSha;
+  const store=await new ArtifactStore(env.LOOPFORGE_ARTIFACT_ROOT).init();
+  async function capture(port) {
+    const record={...binding,...scene,scenarioId:'profile',url:`http://127.0.0.1:${port}/#/me`,
+      console:[],screenshot:Buffer.from('test image').toString('base64')};
+    const {digest}=await store.put(JSON.stringify(record),binding);
+    return {...binding,artifactDigests:[digest]};
+  }
+  const warm=await capture(3091),cold=await capture(3092);
+  fs.writeFileSync(env.LOOPFORGE_RUNNER,`
+    exports.run=()=>(${JSON.stringify(warm)});
+    exports.cleanContext=()=>({cleanContext:true,hardReload:true,observation:${JSON.stringify(cold)}});
+  `);
+  const {run}=invoke(130,'loop','--product-id','demo','--scenario','profile','--pause-before-verdict');
+  assert.deepEqual(run.pending,cold);
+  assert.equal(fs.existsSync(manifest),false);
+  env.LOOPFORGE_LIVE_POLICY=policy+'.copy.json';
+  fs.copyFileSync(policy,env.LOOPFORGE_LIVE_POLICY);
+  assert.equal(invoke(2,'resume','--run',run.runId).errorCode,'VERIFIER_LIVE_POLICY_CHANGED');
+  assert.equal(fs.existsSync(manifest),false);
+  env.LOOPFORGE_LIVE_POLICY=policy;
+  const done=invoke(0,'resume','--run',run.runId);
+  assert.equal(verifyVerdict(done.run.result.verdict,publicKey),true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(manifest)).artifactDigests,cold.artifactDigests);
+});
 test('a busy lease leaves the checkpoint resumable by its owner',async t=>{
   const {invoke,manager,calls} = await fixture(t);
   invoke(0,'bootstrap','--run','busy','--scenario','capture');

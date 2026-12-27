@@ -129,6 +129,10 @@ class Orchestrator {
                     ['sourceSha','buildId','evidenceLevel'].some(k=>!fresh[k] || fresh[k] !== observation[k])) {
                   throw {code:'CLEAN_CONTEXT_BINDING_MISMATCH'};
                 }
+                if ((observation.hmr || observation.evidenceLevel==='h5-runtime') &&
+                    fresh.artifactDigests.some(digest=>observation.artifactDigests?.includes(digest))) {
+                  throw {code:'CLEAN_CONTEXT_CAPTURE_REUSED'};
+                }
                 observation = fresh;
               } else if (observation.hmr || observation.evidenceLevel==='h5-runtime') {
                 throw {code:'CLEAN_CONTEXT_CAPTURE_REQUIRED'};
