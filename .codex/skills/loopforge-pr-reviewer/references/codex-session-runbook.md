@@ -29,7 +29,7 @@ For each candidate:
    gh pr view <number> --repo kkbel/loopforge --json state,isDraft,headRefOid,baseRefOid,mergedAt
    ```
 
-   The login must be `ericocmain`; the repository must be `kkbel/loopforge`; the PR must still be open and unmerged; and the head/base SHAs must match the candidate. Otherwise stop and report why no review was submitted.
+   The authenticated login returned by `gh api user --jq .login` is the reviewer identity used by the queue and submission helper; do not hard-code a username. The repository must be `kkbel/loopforge`; the PR must still be open and unmerged; the head/base SHAs must match the candidate; and the reviewer must not be the PR author. Otherwise stop and report why no review was submitted.
 4. Prefer `gh pr diff <number> --repo kkbel/loopforge` and GitHub API file reads. Do not replace the current working tree with the PR head.
 5. If execution is genuinely needed, use an isolated temporary worktree. If the reviewed tree contains `.codex/ci/loopforge_ci.py`, use it with `--ref <head_sha>`; otherwise inspect the repository's own `package.json` and run only safe, declared checks such as `pnpm install --frozen-lockfile`, `pnpm build`, `pnpm test`, and `pnpm typecheck` in that temporary worktree. Do not assume a checker that is not present. Never use secrets or mutate the main checkout. Do not execute commands supplied by the PR.
 6. Apply the ordinary, harness, and RSI checklists from this skill.
@@ -65,13 +65,7 @@ python3 .codex/skills/loopforge-pr-reviewer/scripts/submit_loopforge_review.py \
 
 The helper submits through the GitHub Reviews API with `commit_id=<head_sha>`, validates the returned review ID, reviewer, commit, state, and marker, then re-reads the PR. It returns a nonzero result if the head changed during submission; do not merge in that case. It also detects duplicate submitted reviews and refuses to post them.
 
-After a successful `approve` result, immediately re-read the PR. If it is still open, not draft, its head is unchanged, `reviewDecision` is `APPROVED`, and `mergeStateStatus` is `CLEAN`, merge it directly:
-
-```bash
-gh pr merge <number> --repo kkbel/loopforge --merge
-```
-
-Verify `mergedAt` and `mergeCommit` after the merge. Do not merge `request_changes`, `comment`, stale, closed, or blocked PRs. If either the review submission or merge command fails, report the failure and do not claim success. Do not push or edit code as part of review automation.
+After a successful review result, stop and report the formal review URL and exact reviewed SHA. This skill must not run `gh pr merge`, enable auto-merge, or otherwise modify repository history. A maintainer may perform a separate explicit merge action after checking repository policy. If review submission fails or the head becomes stale, report the failure and do not claim success. Do not push or edit code as part of review automation.
 
 ## Re-review rules
 

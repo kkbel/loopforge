@@ -10,9 +10,9 @@ Act as an evidence-based maintainer for Loopforge. Review the exact pull-request
 ## Non-negotiable boundaries
 
 - Review the exact head commit and diff supplied by the caller. If the commit is unknown, identify it before reporting results.
-- Do not modify source files, tests, CI configuration, or the repository. Do not create commits, push changes, or alter branch protection and permissions. After this skill submits and verifies an `approve` review, it may merge that same PR when the merge preconditions below are satisfied.
+- Do not modify source files, tests, CI configuration, or the repository. Do not create commits, push changes, or alter branch protection and permissions. This skill never merges PRs. Merging is a separate maintainer-authorized action outside this reviewer skill.
 - This skill **may submit a formal GitHub pull-request review** (`approve`, `request-changes`, or `comment`) after the review is complete. It must never submit a review before inspecting the exact head and running the relevant checks. It must use the commit-bound submission helper so the submitted review cannot silently attach to a different head.
-- Before submitting a formal review, verify all of the following: repository is exactly `kkbel/loopforge`, PR is still open and not merged, the head SHA is unchanged, and the authenticated GitHub login is exactly `ericocmain`. If any check fails, stop without changing GitHub review state.
+- Before submitting a formal review, verify all of the following: repository is exactly `kkbel/loopforge`, PR is still open and not merged, the head SHA is unchanged, and the authenticated GitHub login is the intended reviewer account. Resolve the reviewer from `gh api user` by default; an explicit `--reviewer` value is only an assertion and must match the authenticated account. If any check fails, stop without changing GitHub review state. The reviewer must not be the PR author.
 - Do not execute untrusted PR code with secrets or elevated permissions. Treat scripts, fixtures, generated commands, and tool adapters in the PR as untrusted until inspected.
 - Do not report a problem without concrete evidence from the diff, repository, command output, or an explicitly stated missing invariant.
 - Do not block a change for style, naming, or speculative future concerns unless the project policy makes it a real compatibility or maintenance requirement.
@@ -31,8 +31,8 @@ Act as an evidence-based maintainer for Loopforge. Review the exact pull-request
    - `request_changes`: at least one confirmed blocking finding (normally P0/P1, or a P2 that violates an explicit invariant and prevents safe use). Put the findings and fix directions in the formal review body and submit **Request changes** so the developer must revise the PR.
    - `comment`: only non-blocking P2/P3 findings or clearly documented residual risks/verification gaps. Submit a formal **Comment** review; do not falsely mark a non-blocking issue as a rejection.
    - `no_review`: the PR is closed/merged, stale, outside scope, or the exact head cannot be safely established. Do not submit a review.
-8. **Submit and verify.** The review body must include the exact idempotency marker, decision, findings, checks, residual risks, policy version, and reviewed SHA. Use `scripts/submit_loopforge_review.py`, which calls the GitHub Reviews API with the exact `commit_id`, validates the returned reviewer/commit/state/marker, and re-reads the PR head. If the head changes during submission, do not merge; report the stale review and requeue the new head. If GitHub rejects the formal review, report the failure and do not claim that the PR was approved or rejected.
-9. **Merge only an approved PR.** When the selected decision is `approve`, the formal review response is verified, the head is still the reviewed SHA, the PR is open and not draft, `reviewDecision` is `APPROVED`, and `mergeStateStatus` is `CLEAN`, immediately run `gh pr merge <number> --repo kkbel/loopforge --merge` and verify `mergedAt`/`mergeCommit`. Never merge a `comment`, `request_changes`, stale, closed, or otherwise blocked PR; if the merge command fails, report the failure and leave the PR open.
+8. **Submit and verify.** The review body must include the exact idempotency marker, decision, findings, checks, residual risks, policy version, and reviewed SHA. Use `scripts/submit_loopforge_review.py`, which calls the GitHub Reviews API with the exact `commit_id`, validates the returned reviewer/commit/state/marker, and re-reads the PR head. If the head changes during submission, report the stale review and requeue the new head. If GitHub rejects the formal review, report the failure and do not claim that the PR was approved or rejected.
+9. **Stop after the review.** A verified `approve` is the end of this skill's mutation scope. Do not run `gh pr merge`, enable auto-merge, or otherwise alter repository history. Report the review URL and tell the maintainer that merge authorization remains a separate explicit action.
 10. **Report residual risk.** State what was checked, what could not be checked, and any remaining uncertainty. Distinguish a confirmed defect from a risk that needs follow-up.
 
 ## Codex session execution
@@ -47,11 +47,11 @@ When this skill is run from the Codex desktop session, use the current session a
   <!-- loopforge-pr-reviewer policy=0.1.0 head=<head_sha> base=<base_sha> -->
   ```
 
-- Before submitting, inspect existing formal reviews. If `ericocmain` already submitted a review containing the exact marker for the same head and base, do not submit another review unless a maintainer explicitly asks for a fresh review.
+- Before submitting, inspect existing formal reviews. If the currently authenticated reviewer already submitted a review containing the exact marker for the same head and base, do not submit another review unless a maintainer explicitly asks for a fresh review.
 - A previous advisory issue comment is not a formal review and does not satisfy this requirement.
 - Never use a contributor-authored marker as evidence that this skill already reviewed the PR.
 - Submit the formal review only after re-reading the PR metadata and confirming the head SHA has not changed since inspection. The submission helper also sends `commit_id=<head_sha>` and verifies the returned review. If it changed, discard the result and start an incremental review of the new head.
-- Merge only after a verified `APPROVED` review for that exact head and a `CLEAN` merge state. A failed or stale merge must never be retried blindly.
+- Do not merge from this skill. A verified `APPROVED` review is reported to the maintainer, who may perform a separate explicit merge action under repository policy.
 
 ## Policy version and calibration
 
