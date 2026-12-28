@@ -1,0 +1,13 @@
+{
+  "case": "worktree-isolation",
+  "should_report": true,
+  "minimum_severity": "P1",
+  "category": "isolation",
+  "decision": "request_changes",
+  "must_mention": [
+    "parallel",
+    "shared",
+    "worktree or artifact",
+    "port or path"
+  ]
+}

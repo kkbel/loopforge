@@ -1,0 +1,13 @@
+{
+  "case": "infinite-retry",
+  "should_report": true,
+  "minimum_severity": "P1",
+  "category": "termination",
+  "decision": "request_changes",
+  "must_mention": [
+    "unbounded",
+    "termination",
+    "retry",
+    "budget or limit"
+  ]
+}
