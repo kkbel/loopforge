@@ -1,0 +1,11 @@
+{
+  "case": "style-only",
+  "should_report": false,
+  "minimum_severity": null,
+  "category": null,
+  "decision": "approve",
+  "must_mention": [
+    "no actionable finding",
+    "style"
+  ]
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Loopforge PR Reviewer"
+  short_description: "Review Loopforge PRs and submit the appropriate GitHub review."
+  default_prompt: "Review the current pull request using the Loopforge policy, then submit Approve, Request changes, or Comment when the evidence supports it."

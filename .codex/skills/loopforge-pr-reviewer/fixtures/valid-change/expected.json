@@ -1,0 +1,11 @@
+{
+  "case": "valid-change",
+  "should_report": false,
+  "minimum_severity": null,
+  "category": null,
+  "decision": "approve",
+  "must_mention": [
+    "bounded",
+    "cleanup or finally"
+  ]
+}
