@@ -1,4 +1,4 @@
 interface:
   display_name: "Loopforge PR Reviewer"
-  short_description: "Review Loopforge PRs and submit the appropriate GitHub review."
-  default_prompt: "Review the current pull request using the Loopforge policy, then submit Approve, Request changes, or Comment when the evidence supports it."
+  short_description: "Review Loopforge PRs, submit formal decisions, and merge verified approvals."
+  default_prompt: "Review the current pull request using the Loopforge policy, submit the appropriate formal GitHub review, and merge it immediately only when approval and clean merge checks are verified."
