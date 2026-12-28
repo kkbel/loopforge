@@ -69,10 +69,10 @@ After a successful `approve` result, re-read the PR and the authenticated login.
 
 ```bash
 test "$(gh api user --jq .login)" = "kkbel"
-gh pr merge <number> --repo kkbel/loopforge --merge
+gh pr merge <number> --repo kkbel/loopforge --merge --match-head-commit <reviewed_head_sha>
 ```
 
-Verify `mergedAt` and `mergeCommit` after the merge. If the login is not `kkbel`, any precondition fails, the review is not `approve`, or the merge command fails, stop without merging and report the reason. Never enable auto-merge or merge a stale, closed, draft, or blocked PR. If review submission fails or the head becomes stale, report the failure and do not claim success. Do not push or edit code as part of review automation.
+Verify `mergedAt`, `mergeCommit`, and that the merged commit contains `<reviewed_head_sha>` after the merge. The `--match-head-commit` guard must reject a head update between the final read and the merge request. If the login is not `kkbel`, any precondition fails, the review is not `approve`, or the merge command fails, stop without merging and report the reason. Never enable auto-merge or merge a stale, closed, draft, or blocked PR. If review submission fails or the head becomes stale, report the failure and do not claim success. Do not push or edit code as part of review automation.
 
 ## Re-review rules
 

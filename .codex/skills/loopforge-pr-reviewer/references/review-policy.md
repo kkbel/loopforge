@@ -46,7 +46,7 @@ The reviewer may inspect and test in an isolated environment, submit one formal 
 - use PR-controlled code with repository secrets;
 - write to the main checkout or another PR's worktree;
 - alter branch protection, permissions, or CI policy;
-- enable auto-merge or merge a stale, closed, draft, blocked, comment, or request-changes PR;
+- enable auto-merge or merge a stale, closed, draft, blocked, comment, or request-changes PR; merge without `--match-head-commit` for the reviewed SHA;
 - push or auto-apply a suggested fix;
 - submit a formal review from an account other than the currently authenticated reviewer;
 - submit a formal review when the authenticated reviewer is the PR author;
