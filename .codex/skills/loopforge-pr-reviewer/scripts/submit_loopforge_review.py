@@ -10,7 +10,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-EXPECTED_REVIEWER = "ericocmain"
 DECISION_EVENTS = {
     "approve": ("APPROVE", "APPROVED"),
     "request_changes": ("REQUEST_CHANGES", "CHANGES_REQUESTED"),
@@ -88,16 +87,24 @@ def pr_metadata(repo: str, number: int) -> dict[str, Any]:
     return value
 
 
+def authenticated_login(expected_login: str | None = None) -> str:
+    login = run_gh("api", "user", "--jq", ".login").strip()
+    if not login:
+        raise RuntimeError("GitHub CLI returned an empty authenticated login")
+    if expected_login is not None and login != expected_login:
+        raise RuntimeError(f"review account mismatch: expected {expected_login}, got {login}")
+    return login
+
+
 def verify_preconditions(
     repo: str,
     number: int,
-    expected_login: str,
+    reviewer: str,
     head_sha: str,
     base_sha: str,
 ) -> dict[str, Any]:
-    login = run_gh("api", "user", "--jq", ".login").strip()
-    if login != expected_login:
-        raise RuntimeError(f"review account mismatch: expected {expected_login}, got {login}")
+    if not reviewer:
+        raise RuntimeError("reviewer identity is required")
     if repo != "kkbel/loopforge":
         raise RuntimeError(f"unexpected repository: {repo}")
     metadata = pr_metadata(repo, number)
@@ -111,7 +118,7 @@ def verify_preconditions(
         raise RuntimeError(
             f"base changed before submission: expected {base_sha}, got {metadata.get('baseRefOid')}"
         )
-    if ((metadata.get("author") or {}).get("login")) == expected_login:
+    if ((metadata.get("author") or {}).get("login")) == reviewer:
         raise RuntimeError("the reviewer cannot review their own pull request")
     return metadata
 
@@ -123,7 +130,7 @@ def submit_review(
     head_sha: str,
     base_sha: str,
     body_file: str | Path,
-    expected_login: str = EXPECTED_REVIEWER,
+    expected_login: str | None = None,
 ) -> dict[str, Any]:
     if decision not in DECISION_EVENTS:
         raise RuntimeError(f"unsupported decision: {decision}")
@@ -132,10 +139,11 @@ def submit_review(
     if not body.startswith(marker):
         raise RuntimeError("review body must start with the exact Loopforge idempotency marker")
 
-    verify_preconditions(repo, number, expected_login, head_sha, base_sha)
+    reviewer = authenticated_login(expected_login)
+    verify_preconditions(repo, number, reviewer, head_sha, base_sha)
     for review in list_reviews(repo, number):
         if (
-            review.get("user", {}).get("login") == expected_login
+            review.get("user", {}).get("login") == reviewer
             and review.get("commit_id") == head_sha
             and marker in (review.get("body") or "")
             and review.get("state") in SUBMITTED_STATES
@@ -164,7 +172,7 @@ def submit_review(
     response_commit = response.get("commit_id")
     if not isinstance(review_id, int):
         raise RuntimeError("GitHub review response has no review id")
-    if response_user != expected_login:
+    if response_user != reviewer:
         raise RuntimeError(f"review author mismatch in response: {response_user}")
     if response_commit != head_sha:
         raise RuntimeError(
@@ -203,7 +211,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--head-sha", required=True)
     parser.add_argument("--base-sha", required=True)
     parser.add_argument("--body-file", required=True)
-    parser.add_argument("--reviewer", default=EXPECTED_REVIEWER)
+    parser.add_argument(
+        "--reviewer",
+        default=None,
+        help="optional expected GitHub login; defaults to the currently authenticated gh account",
+    )
     args = parser.parse_args(argv)
     try:
         result = submit_review(

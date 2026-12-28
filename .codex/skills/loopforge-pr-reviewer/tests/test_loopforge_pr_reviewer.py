@@ -53,19 +53,19 @@ class QueueTests(unittest.TestCase):
     def test_pending_and_dismissed_reviews_are_not_treated_as_submitted(self):
         marker = queue.review_marker("0.1.0", "head", "base")
         reviews = [
-            {"id": 10, "state": "PENDING", "commit_id": "head", "user": {"login": "ericocmain"}, "body": marker},
-            {"id": 11, "state": "DISMISSED", "commit_id": "head", "user": {"login": "ericocmain"}, "body": marker},
+            {"id": 10, "state": "PENDING", "commit_id": "head", "user": {"login": "kkbel"}, "body": marker},
+            {"id": 11, "state": "DISMISSED", "commit_id": "head", "user": {"login": "kkbel"}, "body": marker},
         ]
-        self.assertFalse(queue.already_formally_reviewed(reviews, "ericocmain", "0.1.0", "head", "base"))
-        self.assertEqual(queue.pending_review_ids(reviews, "ericocmain", "0.1.0", "head", "base"), [10])
+        self.assertFalse(queue.already_formally_reviewed(reviews, "kkbel", "0.1.0", "head", "base"))
+        self.assertEqual(queue.pending_review_ids(reviews, "kkbel", "0.1.0", "head", "base"), [10])
 
         reviews[1]["state"] = "APPROVED"
-        self.assertTrue(queue.already_formally_reviewed(reviews, "ericocmain", "0.1.0", "head", "base"))
+        self.assertTrue(queue.already_formally_reviewed(reviews, "kkbel", "0.1.0", "head", "base"))
 
     def test_candidate_scan_continues_beyond_first_fifty(self):
         prs = []
         for number in range(1, 52):
-            author = "ericocmain" if number <= 50 else "kkbel"
+            author = "kkbel" if number <= 50 else "ericocmain"
             prs.append(
                 {
                     "number": number,
@@ -77,7 +77,7 @@ class QueueTests(unittest.TestCase):
                 }
             )
         with patch.object(queue, "list_reviews", return_value=[]) as reviews:
-            candidates, pending = queue.collect_candidates(prs, "ericocmain", "0.1.0", 1)
+            candidates, pending = queue.collect_candidates(prs, "kkbel", "0.1.0", 1)
         self.assertEqual([item["number"] for item in candidates], [51])
         self.assertEqual(pending, [])
         self.assertEqual(reviews.call_count, 1)
@@ -90,7 +90,7 @@ class SubmissionTests(unittest.TestCase):
         marker = submit.review_marker("0.1.0", head, base)
         response = {
             "id": 99,
-            "user": {"login": "ericocmain"},
+            "user": {"login": "kkbel"},
             "commit_id": head,
             "state": "APPROVED",
             "body": marker + "\nreview",
@@ -100,13 +100,13 @@ class SubmissionTests(unittest.TestCase):
             "mergedAt": None,
             "headRefOid": "c" * 40,
             "baseRefOid": base,
-            "author": {"login": "kkbel"},
+            "author": {"login": "ericocmain"},
         }
-        with patch.object(submit, "verify_preconditions"), patch.object(submit, "list_reviews", return_value=[]), patch.object(
+        with patch.object(submit, "authenticated_login", return_value="kkbel"), patch.object(submit, "verify_preconditions"), patch.object(submit, "list_reviews", return_value=[]), patch.object(
             submit, "gh_json", return_value=response
         ) as gh_json, patch.object(submit, "pr_metadata", return_value=current):
             result = submit.submit_review(
-                "kkbel/loopforge", 5, "approve", head, base, _body_file(marker), "ericocmain"
+                "kkbel/loopforge", 5, "approve", head, base, _body_file(marker)
             )
         self.assertTrue(result["stale_head"])
         self.assertEqual(result["reviewed_head"], head)
@@ -114,6 +114,41 @@ class SubmissionTests(unittest.TestCase):
         args = gh_json.call_args.args
         self.assertIn(f"commit_id={head}", args)
         self.assertIn("event=APPROVE", args)
+
+    def test_default_reviewer_comes_from_authenticated_gh_account(self):
+        head = "a" * 40
+        base = "b" * 40
+        current = {
+            "state": "OPEN",
+            "mergedAt": None,
+            "headRefOid": head,
+            "baseRefOid": base,
+            "author": {"login": "ericocmain"},
+        }
+        with patch.object(submit, "run_gh", return_value="kkbel\n"), patch.object(
+            submit, "pr_metadata", return_value=current
+        ):
+            metadata = submit.verify_preconditions("kkbel/loopforge", 5, submit.authenticated_login(), head, base)
+        self.assertEqual(metadata["author"]["login"], "ericocmain")
+
+    def test_explicit_reviewer_must_match_authenticated_account(self):
+        with patch.object(submit, "run_gh", return_value="kkbel\n"):
+            with self.assertRaisesRegex(RuntimeError, "review account mismatch"):
+                submit.authenticated_login("ericocmain")
+
+    def test_authenticated_reviewer_cannot_review_own_pull_request(self):
+        head = "a" * 40
+        base = "b" * 40
+        current = {
+            "state": "OPEN",
+            "mergedAt": None,
+            "headRefOid": head,
+            "baseRefOid": base,
+            "author": {"login": "kkbel"},
+        }
+        with patch.object(submit, "pr_metadata", return_value=current):
+            with self.assertRaisesRegex(RuntimeError, "cannot review their own"):
+                submit.verify_preconditions("kkbel/loopforge", 5, "kkbel", head, base)
 
     def test_precondition_rejects_head_changed_before_submission(self):
         head = "a" * 40
@@ -125,11 +160,11 @@ class SubmissionTests(unittest.TestCase):
             "baseRefOid": base,
             "author": {"login": "kkbel"},
         }
-        with patch.object(submit, "run_gh", return_value="ericocmain\n"), patch.object(
+        with patch.object(submit, "run_gh", return_value="kkbel\n"), patch.object(
             submit, "pr_metadata", return_value=current
         ):
             with self.assertRaisesRegex(RuntimeError, "head changed"):
-                submit.verify_preconditions("kkbel/loopforge", 5, "ericocmain", head, base)
+                submit.verify_preconditions("kkbel/loopforge", 5, "kkbel", head, base)
 
 
 def _body_file(marker: str) -> str:
