@@ -1,0 +1,12 @@
+{
+  "case": "missing-provenance",
+  "should_report": true,
+  "minimum_severity": "P1",
+  "category": "reproducibility",
+  "decision": "request_changes",
+  "must_mention": [
+    "provenance",
+    "reproduc",
+    "commit or configuration"
+  ]
+}

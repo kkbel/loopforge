@@ -1,0 +1,12 @@
+{
+  "case": "resource-leak",
+  "should_report": true,
+  "minimum_severity": "P1",
+  "category": "resource-lifecycle",
+  "decision": "request_changes",
+  "must_mention": [
+    "failure path",
+    "cleanup",
+    "child process or runtime"
+  ]
+}
