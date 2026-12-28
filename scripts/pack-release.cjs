@@ -14,6 +14,7 @@ const { values: args } = parseArgs({ options: {
   "allow-dirty":{type:"boolean"}, "verify-docker":{type:"boolean"}, "verifier-sha":{type:"string"},
 } });
 const root = path.resolve(__dirname,"..");
+const releasePackageName = "@kkbel/loopforge";
 const run = (exe,argv) => execFileSync(exe,argv,{cwd:root,encoding:"utf8",windowsHide:true,maxBuffer:8*1024*1024}).trim();
 const git = (...argv) => run("git",argv);
 const read = file => JSON.parse(fs.readFileSync(file,"utf8"));
@@ -130,7 +131,8 @@ function build(temp,out,sourceSha,{dirty=false,version,worktreePin}={}) {
   const manifest = createManifest({version:releaseVersion,sourceSha,minNode:"22.13.0",
     packages:Object.entries(versions).map(([name,version])=>({name,version,integrity:packageIntegrity(join(deps,name))}))});
   json(join(stage,"manifest.json"),manifest);
-  json(join(stage,"package.json"),{name:"loopforge",version:releaseVersion,private:true,license:read(join(root,"package.json")).license,
+  json(join(stage,"package.json"),{name:releasePackageName,version:releaseVersion,private:false,license:read(join(root,"package.json")).license,
+    repository:{type:"git",url:"https://github.com/kkbel/loopforge.git"},
     bin:{"harness-rsi":"bin/loopforge.cjs",loopforge:"bin/loopforge.cjs"},engines:{node:">=22.13.0"},
     dependencies:versions,bundleDependencies:Object.keys(versions)});
   mkdir(join(stage,"bin"));
@@ -146,10 +148,15 @@ function build(temp,out,sourceSha,{dirty=false,version,worktreePin}={}) {
   if (!verifierSha || (worktreePin !== undefined && verifierSha !== worktreePin)) {
     throw Error("Packaged evaluator does not match the trusted verifier pin");
   }
+  const npmPack = execFileSync("npm",["pack","--ignore-scripts","--pack-destination",out],{
+    cwd:stage,encoding:"utf8",windowsHide:true,maxBuffer:8*1024*1024
+  }).trim().split(/\r?\n/).filter(Boolean).pop();
+  if (!npmPack || !/\.tgz$/.test(npmPack)) throw Error("npm pack did not produce a tarball");
+  const npmTarget = join(out,npmPack);
   const tarball = `loopforge-${releaseVersion}.tgz`;
   const target = join(out,tarball);
   if (fs.existsSync(target)) throw Error("Baseline and candidate must have distinct versions");
-  run("tar",["-czf",target,"-C",work,"package"]);
+  fs.renameSync(npmTarget,target);
   const report = {tarball,sha256:sha(fs.readFileSync(target)),dirty,manifest,files:Object.keys(files).length,workspacePackages:folders.length,
     verifierSha,
     sourceLockSha256:sha(fs.readFileSync(join(source,"pnpm-lock.yaml")))};
