@@ -63,7 +63,7 @@ python3 .codex/skills/loopforge-pr-reviewer/scripts/submit_loopforge_review.py \
   --body-file /path/to/review.md
 ```
 
-The helper submits through the GitHub Reviews API with `commit_id=<head_sha>`, validates the returned review ID, reviewer, commit, state, and marker, then re-reads the PR. It returns a nonzero result if the head changed during submission; do not merge in that case. It also detects duplicate submitted reviews and refuses to post them.
+The helper submits through the GitHub Reviews API with `commit_id=<head_sha>`, validates the returned review ID, reviewer, commit, state, and marker, then re-reads the PR. It returns a nonzero result if the head changed during submission; do not merge in that case. It also detects duplicate submitted reviews and refuses to post them. If a matching `PENDING` review already exists, it submits that draft through the pending-review events endpoint instead of creating a second review. It requires the draft body to exactly match the new body file; when several matching drafts exist, pass `--pending-review-id <id>` explicitly.
 
 After a successful `approve` result, re-read the PR and the authenticated login. This repository authorizes immediate merge only when the login is exactly `kkbel`, the PR is still open and not draft, the head SHA is unchanged, `reviewDecision` is `APPROVED`, and `mergeStateStatus` is `CLEAN`:
 
