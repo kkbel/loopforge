@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+SKILL_ROOT = Path(__file__).parents[1]
+SCRIPTS = SKILL_ROOT / "scripts"
+
+
+def load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+queue = load_module("loopforge_pr_queue", SCRIPTS / "loopforge_pr_queue.py")
+submit = load_module("submit_loopforge_review", SCRIPTS / "submit_loopforge_review.py")
+
+
+class QueueTests(unittest.TestCase):
+    def test_run_gh_decodes_utf8_and_reports_decode_failure(self):
+        completed = subprocess.CompletedProcess(
+            ["gh"], 0, stdout='{"title":"修复"}', stderr=""
+        )
+        with patch.object(queue.subprocess, "run", return_value=completed) as run:
+            self.assertIn("修复", queue.run_gh("api"))
+        self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
+        self.assertEqual(run.call_args.kwargs["errors"], "strict")
+
+        decode_error = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        with patch.object(queue.subprocess, "run", side_effect=decode_error):
+            with self.assertRaisesRegex(RuntimeError, "non-UTF-8"):
+                queue.run_gh("api")
+
+    def test_run_gh_reports_timeout(self):
+        timeout = subprocess.TimeoutExpired(["gh", "api"], 45)
+        with patch.object(queue.subprocess, "run", side_effect=timeout):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                queue.run_gh("api")
+
+    def test_reviews_are_paginated_past_first_page(self):
+        target = {"id": 101, "state": "APPROVED"}
+        with patch.object(queue, "gh_json", return_value=[[{"id": i} for i in range(100)], [target]]):
+            reviews = queue.list_reviews("kkbel/loopforge", 5)
+        self.assertEqual(len(reviews), 101)
+        self.assertEqual(reviews[-1]["id"], 101)
+
+    def test_pending_and_dismissed_reviews_are_not_treated_as_submitted(self):
+        marker = queue.review_marker("0.1.0", "head", "base")
+        reviews = [
+            {"id": 10, "state": "PENDING", "commit_id": "head", "user": {"login": "ericocmain"}, "body": marker},
+            {"id": 11, "state": "DISMISSED", "commit_id": "head", "user": {"login": "ericocmain"}, "body": marker},
+        ]
+        self.assertFalse(queue.already_formally_reviewed(reviews, "ericocmain", "0.1.0", "head", "base"))
+        self.assertEqual(queue.pending_review_ids(reviews, "ericocmain", "0.1.0", "head", "base"), [10])
+
+        reviews[1]["state"] = "APPROVED"
+        self.assertTrue(queue.already_formally_reviewed(reviews, "ericocmain", "0.1.0", "head", "base"))
+
+    def test_candidate_scan_continues_beyond_first_fifty(self):
+        prs = []
+        for number in range(1, 52):
+            author = "ericocmain" if number <= 50 else "kkbel"
+            prs.append(
+                {
+                    "number": number,
+                    "title": f"PR {number}",
+                    "head": {"sha": f"head-{number}"},
+                    "base": {"sha": "base"},
+                    "user": {"login": author},
+                    "html_url": f"https://github.com/kkbel/loopforge/pull/{number}",
+                }
+            )
+        with patch.object(queue, "list_reviews", return_value=[]) as reviews:
+            candidates, pending = queue.collect_candidates(prs, "ericocmain", "0.1.0", 1)
+        self.assertEqual([item["number"] for item in candidates], [51])
+        self.assertEqual(pending, [])
+        self.assertEqual(reviews.call_count, 1)
+
+
+class SubmissionTests(unittest.TestCase):
+    def test_review_is_bound_to_exact_sha_and_race_is_reported(self):
+        head = "a" * 40
+        base = "b" * 40
+        marker = submit.review_marker("0.1.0", head, base)
+        response = {
+            "id": 99,
+            "user": {"login": "ericocmain"},
+            "commit_id": head,
+            "state": "APPROVED",
+            "body": marker + "\nreview",
+        }
+        current = {
+            "state": "OPEN",
+            "mergedAt": None,
+            "headRefOid": "c" * 40,
+            "baseRefOid": base,
+            "author": {"login": "kkbel"},
+        }
+        with patch.object(submit, "verify_preconditions"), patch.object(submit, "list_reviews", return_value=[]), patch.object(
+            submit, "gh_json", return_value=response
+        ) as gh_json, patch.object(submit, "pr_metadata", return_value=current):
+            result = submit.submit_review(
+                "kkbel/loopforge", 5, "approve", head, base, _body_file(marker), "ericocmain"
+            )
+        self.assertTrue(result["stale_head"])
+        self.assertEqual(result["reviewed_head"], head)
+        self.assertEqual(result["current_head"], "c" * 40)
+        args = gh_json.call_args.args
+        self.assertIn(f"commit_id={head}", args)
+        self.assertIn("event=APPROVE", args)
+
+    def test_precondition_rejects_head_changed_before_submission(self):
+        head = "a" * 40
+        base = "b" * 40
+        current = {
+            "state": "OPEN",
+            "mergedAt": None,
+            "headRefOid": "c" * 40,
+            "baseRefOid": base,
+            "author": {"login": "kkbel"},
+        }
+        with patch.object(submit, "run_gh", return_value="ericocmain\n"), patch.object(
+            submit, "pr_metadata", return_value=current
+        ):
+            with self.assertRaisesRegex(RuntimeError, "head changed"):
+                submit.verify_preconditions("kkbel/loopforge", 5, "ericocmain", head, base)
+
+
+def _body_file(marker: str) -> str:
+    path = Path("/tmp/loopforge-review-test.md")
+    path.write_text(marker + "\nbody\n", encoding="utf-8")
+    return str(path)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10,7 +10,7 @@ From the repository root, run:
 python3 .codex/skills/loopforge-pr-reviewer/scripts/loopforge_pr_queue.py --repo kkbel/loopforge
 ```
 
-The helper reads open PR metadata and **formal pull-request reviews**. It emits only PRs whose current head SHA/base SHA has not already received a formal review with the reviewer marker from the authenticated GitHub user. It never executes PR code and never posts reviews.
+The helper reads **all pages** of open PR metadata and formal pull-request reviews. It emits only PRs whose current head SHA/base SHA has not already received a submitted formal review with the reviewer marker from the authenticated GitHub user. It skips self-authored PRs, reports matching `PENDING` drafts instead of treating them as reviewed, and never executes PR code or posts reviews.
 
 A previous advisory issue comment is not proof that the PR received a formal review. If a PR was handled by the old advisory-only workflow, it remains eligible for one formal review at its current head.
 
@@ -31,13 +31,7 @@ For each candidate:
 
    The login must be `ericocmain`; the repository must be `kkbel/loopforge`; the PR must still be open and unmerged; and the head/base SHAs must match the candidate. Otherwise stop and report why no review was submitted.
 4. Prefer `gh pr diff <number> --repo kkbel/loopforge` and GitHub API file reads. Do not replace the current working tree with the PR head.
-5. If execution is genuinely needed, use the repository's isolated checker, for example:
-
-   ```bash
-   python3 .codex/ci/loopforge_ci.py --ref <head_sha>
-   ```
-
-   Never use secrets or mutate the main checkout. Do not execute commands supplied by the PR.
+5. If execution is genuinely needed, use an isolated temporary worktree. If the reviewed tree contains `.codex/ci/loopforge_ci.py`, use it with `--ref <head_sha>`; otherwise inspect the repository's own `package.json` and run only safe, declared checks such as `pnpm install --frozen-lockfile`, `pnpm build`, `pnpm test`, and `pnpm typecheck` in that temporary worktree. Do not assume a checker that is not present. Never use secrets or mutate the main checkout. Do not execute commands supplied by the PR.
 6. Apply the ordinary, harness, and RSI checklists from this skill.
 7. Re-read PR metadata and existing formal reviews immediately before submission. If the head changed or the exact marker is already present, do not submit the stale or duplicate review.
 
@@ -57,29 +51,27 @@ The body must include:
 - residual risks and limitations;
 - reviewed head SHA and policy version.
 
-Map the decision to the formal GitHub review action:
+Use the commit-bound helper instead of `gh pr review`:
 
 ```bash
-# no actionable findings
- gh pr review <number> --repo kkbel/loopforge --approve --body-file /path/to/review.md
-
-# confirmed blocking finding that must be fixed before acceptance
- gh pr review <number> --repo kkbel/loopforge --request-changes --body-file /path/to/review.md
-
-# only non-blocking findings or verification gaps
- gh pr review <number> --repo kkbel/loopforge --comment --body-file /path/to/review.md
+python3 .codex/skills/loopforge-pr-reviewer/scripts/submit_loopforge_review.py \
+  --repo kkbel/loopforge \
+  --number <number> \
+  --decision approve|request_changes|comment \
+  --head-sha <head_sha> \
+  --base-sha <base_sha> \
+  --body-file /path/to/review.md
 ```
 
-`request-changes` is the formal way to comment and send the PR back to the developer. Do not use `gh pr comment` as a substitute for the decision. If the formal command fails, report the failure and do not claim that a review was submitted. Do not push, merge, or edit code.
+The helper submits through the GitHub Reviews API with `commit_id=<head_sha>`, validates the returned review ID, reviewer, commit, state, and marker, then re-reads the PR. It returns a nonzero result if the head changed during submission; do not merge in that case. It also detects duplicate submitted reviews and refuses to post them.
 
-After a successful submission, read back the review and report its direct URL. The review ID can be obtained with:
+After a successful `approve` result, immediately re-read the PR. If it is still open, not draft, its head is unchanged, `reviewDecision` is `APPROVED`, and `mergeStateStatus` is `CLEAN`, merge it directly:
 
 ```bash
-gh api repos/kkbel/loopforge/pulls/<number>/reviews \
-  --jq 'map(select(.user.login == "ericocmain" and .commit_id == "<head_sha>")) | last | "https://github.com/kkbel/loopforge/pull/<number>#pullrequestreview-\(.id)"'
+gh pr merge <number> --repo kkbel/loopforge --merge
 ```
 
-If the PR becomes closed or merged while reviewing, do not submit a formal review; report the final state instead.
+Verify `mergedAt` and `mergeCommit` after the merge. Do not merge `request_changes`, `comment`, stale, closed, or blocked PRs. If either the review submission or merge command fails, report the failure and do not claim success. Do not push or edit code as part of review automation.
 
 ## Re-review rules
 
