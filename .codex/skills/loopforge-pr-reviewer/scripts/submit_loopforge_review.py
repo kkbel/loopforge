@@ -131,6 +131,7 @@ def submit_review(
     base_sha: str,
     body_file: str | Path,
     expected_login: str | None = None,
+    pending_review_id: int | None = None,
 ) -> dict[str, Any]:
     if decision not in DECISION_EVENTS:
         raise RuntimeError(f"unsupported decision: {decision}")
@@ -141,7 +142,9 @@ def submit_review(
 
     reviewer = authenticated_login(expected_login)
     verify_preconditions(repo, number, reviewer, head_sha, base_sha)
-    for review in list_reviews(repo, number):
+    reviews = list_reviews(repo, number)
+    pending_reviews: list[dict[str, Any]] = []
+    for review in reviews:
         if (
             review.get("user", {}).get("login") == reviewer
             and review.get("commit_id") == head_sha
@@ -149,20 +152,61 @@ def submit_review(
             and review.get("state") in SUBMITTED_STATES
         ):
             raise RuntimeError(f"formal review already exists: {review.get('id')}")
+        if (
+            review.get("user", {}).get("login") == reviewer
+            and review.get("commit_id") == head_sha
+            and marker in (review.get("body") or "")
+            and review.get("state") == "PENDING"
+            and isinstance(review.get("id"), int)
+        ):
+            pending_reviews.append(review)
 
     event, expected_state = DECISION_EVENTS[decision]
-    response = gh_json(
-        "api",
-        "--method",
-        "POST",
-        f"repos/{repo}/pulls/{number}/reviews",
-        "--raw-field",
-        f"commit_id={head_sha}",
-        "--raw-field",
-        f"event={event}",
-        "--raw-field",
-        f"body={body}",
-    )
+    if pending_review_id is not None:
+        selected_pending = next(
+            (review for review in pending_reviews if review.get("id") == pending_review_id),
+            None,
+        )
+        if selected_pending is None:
+            raise RuntimeError(
+                f"pending review {pending_review_id} does not match reviewer, head, base, and policy marker"
+            )
+    elif len(pending_reviews) > 1:
+        ids = [review["id"] for review in pending_reviews]
+        raise RuntimeError(
+            f"multiple matching PENDING reviews exist ({ids}); pass --pending-review-id explicitly"
+        )
+    else:
+        selected_pending = pending_reviews[0] if pending_reviews else None
+
+    if selected_pending is not None:
+        if (selected_pending.get("body") or "") != body:
+            raise RuntimeError(
+                f"pending review {selected_pending['id']} body differs from body-file; refusing to submit stale content"
+            )
+        response = gh_json(
+            "api",
+            "--method",
+            "POST",
+            f"repos/{repo}/pulls/{number}/reviews/{selected_pending['id']}/events",
+            "--raw-field",
+            f"event={event}",
+        )
+        reused_pending = True
+    else:
+        response = gh_json(
+            "api",
+            "--method",
+            "POST",
+            f"repos/{repo}/pulls/{number}/reviews",
+            "--raw-field",
+            f"commit_id={head_sha}",
+            "--raw-field",
+            f"event={event}",
+            "--raw-field",
+            f"body={body}",
+        )
+        reused_pending = False
     if not isinstance(response, dict):
         raise RuntimeError("GitHub returned an invalid review response")
     review_id = response.get("id")
@@ -197,6 +241,7 @@ def submit_review(
         "reviewed_head": head_sha,
         "current_head": current_head,
         "stale_head": stale_head,
+        "reused_pending": reused_pending,
     }
     if stale_head:
         result["message"] = "The PR changed while the review was being submitted; do not merge and requeue the new head."
@@ -216,6 +261,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="optional expected GitHub login; defaults to the currently authenticated gh account",
     )
+    parser.add_argument(
+        "--pending-review-id",
+        type=int,
+        default=None,
+        help="select a matching PENDING review to submit instead of creating a new review",
+    )
     args = parser.parse_args(argv)
     try:
         result = submit_review(
@@ -226,6 +277,7 @@ def main(argv: list[str] | None = None) -> int:
             args.base_sha,
             args.body_file,
             args.reviewer,
+            args.pending_review_id,
         )
     except (OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

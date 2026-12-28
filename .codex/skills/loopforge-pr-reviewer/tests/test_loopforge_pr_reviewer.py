@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -88,6 +89,7 @@ class SubmissionTests(unittest.TestCase):
         head = "a" * 40
         base = "b" * 40
         marker = submit.review_marker("0.1.0", head, base)
+        body_file = _body_file(marker)
         response = {
             "id": 99,
             "user": {"login": "kkbel"},
@@ -102,18 +104,111 @@ class SubmissionTests(unittest.TestCase):
             "baseRefOid": base,
             "author": {"login": "ericocmain"},
         }
-        with patch.object(submit, "authenticated_login", return_value="kkbel"), patch.object(submit, "verify_preconditions"), patch.object(submit, "list_reviews", return_value=[]), patch.object(
-            submit, "gh_json", return_value=response
-        ) as gh_json, patch.object(submit, "pr_metadata", return_value=current):
-            result = submit.submit_review(
-                "kkbel/loopforge", 5, "approve", head, base, _body_file(marker)
-            )
+        try:
+            with patch.object(submit, "authenticated_login", return_value="kkbel"), patch.object(submit, "verify_preconditions"), patch.object(submit, "list_reviews", return_value=[]), patch.object(
+                submit, "gh_json", return_value=response
+            ) as gh_json, patch.object(submit, "pr_metadata", return_value=current):
+                result = submit.submit_review(
+                    "kkbel/loopforge", 5, "approve", head, base, body_file
+                )
+        finally:
+            Path(body_file).unlink(missing_ok=True)
         self.assertTrue(result["stale_head"])
         self.assertEqual(result["reviewed_head"], head)
         self.assertEqual(result["current_head"], "c" * 40)
         args = gh_json.call_args.args
         self.assertIn(f"commit_id={head}", args)
         self.assertIn("event=APPROVE", args)
+
+    def test_matching_pending_review_is_submitted_instead_of_duplicated(self):
+        head = "a" * 40
+        base = "b" * 40
+        marker = submit.review_marker("0.1.0", head, base)
+        body_file = _body_file(marker)
+        pending = {
+            "id": 7,
+            "user": {"login": "kkbel"},
+            "commit_id": head,
+            "state": "PENDING",
+            "body": marker + "\nbody\n",
+        }
+        response = {**pending, "state": "APPROVED"}
+        current = {
+            "state": "OPEN",
+            "mergedAt": None,
+            "headRefOid": head,
+            "baseRefOid": base,
+            "author": {"login": "ericocmain"},
+        }
+        try:
+            with patch.object(submit, "authenticated_login", return_value="kkbel"), patch.object(
+                submit, "verify_preconditions"
+            ), patch.object(submit, "list_reviews", return_value=[pending]), patch.object(
+                submit, "gh_json", side_effect=[response]
+            ) as gh_json, patch.object(submit, "pr_metadata", return_value=current):
+                result = submit.submit_review(
+                    "kkbel/loopforge", 5, "approve", head, base, body_file
+                )
+        finally:
+            Path(body_file).unlink(missing_ok=True)
+
+        self.assertTrue(result["reused_pending"])
+        self.assertEqual(result["review_id"], 7)
+        args = gh_json.call_args.args
+        self.assertIn("repos/kkbel/loopforge/pulls/5/reviews/7/events", args)
+        self.assertNotIn("commit_id=" + head, args)
+
+    def test_pending_review_body_mismatch_fails_before_posting(self):
+        head = "a" * 40
+        base = "b" * 40
+        marker = submit.review_marker("0.1.0", head, base)
+        body_file = _body_file(marker)
+        pending = {
+            "id": 7,
+            "user": {"login": "kkbel"},
+            "commit_id": head,
+            "state": "PENDING",
+            "body": marker + "\nold body\n",
+        }
+        try:
+            with patch.object(submit, "authenticated_login", return_value="kkbel"), patch.object(
+                submit, "verify_preconditions"
+            ), patch.object(submit, "list_reviews", return_value=[pending]), patch.object(
+                submit, "gh_json"
+            ) as gh_json:
+                with self.assertRaisesRegex(RuntimeError, "body differs"):
+                    submit.submit_review(
+                        "kkbel/loopforge", 5, "approve", head, base, body_file
+                    )
+        finally:
+            Path(body_file).unlink(missing_ok=True)
+        gh_json.assert_not_called()
+
+    def test_multiple_pending_reviews_require_explicit_id(self):
+        head = "a" * 40
+        base = "b" * 40
+        marker = submit.review_marker("0.1.0", head, base)
+        body_file = _body_file(marker)
+        pending = [
+            {
+                "id": review_id,
+                "user": {"login": "kkbel"},
+                "commit_id": head,
+                "state": "PENDING",
+                "body": marker + "\nbody\n",
+            }
+            for review_id in (7, 8)
+        ]
+        try:
+            with patch.object(submit, "authenticated_login", return_value="kkbel"), patch.object(
+                submit, "verify_preconditions"
+            ), patch.object(submit, "list_reviews", return_value=pending):
+                with self.assertRaisesRegex(RuntimeError, "--pending-review-id"):
+                    submit.submit_review(
+                        "kkbel/loopforge", 5, "approve", head, base, body_file
+                    )
+        finally:
+            Path(body_file).unlink(missing_ok=True)
 
     def test_default_reviewer_comes_from_authenticated_gh_account(self):
         head = "a" * 40
@@ -168,9 +263,14 @@ class SubmissionTests(unittest.TestCase):
 
 
 def _body_file(marker: str) -> str:
-    path = Path("/tmp/loopforge-review-test.md")
-    path.write_text(marker + "\nbody\n", encoding="utf-8")
-    return str(path)
+    handle = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", suffix="-loopforge-review.md", delete=False
+    )
+    try:
+        handle.write(marker + "\nbody\n")
+    finally:
+        handle.close()
+    return handle.name
 
 
 if __name__ == "__main__":
