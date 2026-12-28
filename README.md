@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/kkbel/loopforge"><img src="https://img.shields.io/github/stars/kkbel/loopforge?style=flat&label=%E2%98%85&color=08C" alt="GitHub stars" /></a>
-  <img src="https://img.shields.io/badge/version-0.2.1-08C?style=flat" alt="Version 0.2.1" />
+  <img src="https://img.shields.io/badge/version-0.2.2-08C?style=flat" alt="Version 0.2.2" />
   <img src="https://img.shields.io/badge/license-MIT-08C?style=flat" alt="License: MIT" />
   <img src="https://img.shields.io/badge/Node.js-25-4493F8?style=flat" alt="Node.js 25" />
   <img src="https://img.shields.io/badge/pnpm-12.14.0-4493F8?style=flat" alt="pnpm 12.14.0" />
@@ -31,6 +31,25 @@ Loopforge 是一个开源的开发与验收 harness。它负责管理运行状�
 | 发布与回退 | 构建离线安装包，校验清单和版本摘要，并支持升级与回退。 |
 
 ## 快速开始
+
+### 从 npm 安装
+
+要求 Node.js `>=22.13.0`。全局安装发布版：
+
+```bash
+npm install -g @kkbel/loopforge
+loopforge --version
+```
+
+在目标应用项目根目录运行初始化：
+
+```bash
+cd /path/to/your-project
+loopforge init
+loopforge doctor --json
+```
+
+`init` 会创建 `.harness-rsi/project.yaml`，并生成受管的 MCP 客户端配置。
 
 ### 环境要求
 
@@ -120,7 +139,7 @@ app-runtime-placeholder        原生 App 占位状态
 
 ## 当前范围
 
-Loopforge 0.2.1 已覆盖 CLI、MCP、资源管理、隔离验证、H5 浏览器闭环、微信开发者工具验收、修复编排和离线发布工具。当前仍有以下边界：
+Loopforge 0.2.2 已覆盖 CLI、MCP、资源管理、隔离验证、H5 浏览器闭环、微信开发者工具验收、修复编排和离线发布工具。当前仍有以下边界：
 
 - 原生 App 适配器保持占位实现。
 - 小程序验收范围限于已登录开发者工具的模拟器、游客页面和项目专用预热流程；不包含真机、上传、提审或发布。
@@ -128,6 +147,17 @@ Loopforge 0.2.1 已覆盖 CLI、MCP、资源管理、隔离验证、H5 浏览器
 - 真实业务项目需要操作者提供项目适配器、测试账号、运行方配置和签名材料。
 
 这些限制会被记录为不可用或未验证，而不会被静态检查结果覆盖。完整的阶段验收记录见 [`docs/acceptance.md`](docs/acceptance.md)。
+
+## 发布新版本
+
+仓库已配置 GitHub Actions。将版本号更新到新的 SemVer，提交并推送后，再推送对应的 `v*` 标签：
+
+```bash
+git tag v0.2.2
+git push origin v0.2.2
+```
+
+该工作流会执行依赖安装、构建、类型检查、测试和标准 npm 打包，然后通过 npm Trusted Publishing 发布 `@kkbel/loopforge`。发布前需要在 npm 包设置中将 `kkbel/loopforge` 的 `publish.yml` 配置为 Trusted Publisher。
 
 ## 项目结构
 
