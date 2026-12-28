@@ -65,7 +65,14 @@ python3 .codex/skills/loopforge-pr-reviewer/scripts/submit_loopforge_review.py \
 
 The helper submits through the GitHub Reviews API with `commit_id=<head_sha>`, validates the returned review ID, reviewer, commit, state, and marker, then re-reads the PR. It returns a nonzero result if the head changed during submission; do not merge in that case. It also detects duplicate submitted reviews and refuses to post them.
 
-After a successful review result, stop and report the formal review URL and exact reviewed SHA. This skill must not run `gh pr merge`, enable auto-merge, or otherwise modify repository history. A maintainer may perform a separate explicit merge action after checking repository policy. If review submission fails or the head becomes stale, report the failure and do not claim success. Do not push or edit code as part of review automation.
+After a successful `approve` result, re-read the PR and the authenticated login. This repository authorizes immediate merge only when the login is exactly `kkbel`, the PR is still open and not draft, the head SHA is unchanged, `reviewDecision` is `APPROVED`, and `mergeStateStatus` is `CLEAN`:
+
+```bash
+test "$(gh api user --jq .login)" = "kkbel"
+gh pr merge <number> --repo kkbel/loopforge --merge
+```
+
+Verify `mergedAt` and `mergeCommit` after the merge. If the login is not `kkbel`, any precondition fails, the review is not `approve`, or the merge command fails, stop without merging and report the reason. Never enable auto-merge or merge a stale, closed, draft, or blocked PR. If review submission fails or the head becomes stale, report the failure and do not claim success. Do not push or edit code as part of review automation.
 
 ## Re-review rules
 

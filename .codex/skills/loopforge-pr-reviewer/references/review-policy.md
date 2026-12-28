@@ -41,14 +41,15 @@ Record commands exactly as run and distinguish `passed`, `failed`, `skipped`, an
 
 ## Automation safety
 
-The reviewer may inspect and test in an isolated environment and submit one formal GitHub review after the exact-head and identity checks. Merging is outside this skill and requires a separate explicit maintainer action. It must not:
+The reviewer may inspect and test in an isolated environment, submit one formal GitHub review after the exact-head and identity checks, and merge a verified approval when the authenticated reviewer is exactly `kkbel` and all merge preconditions are clean. Other reviewer accounts must stop after submitting the review. It must not:
 
 - use PR-controlled code with repository secrets;
 - write to the main checkout or another PR's worktree;
 - alter branch protection, permissions, or CI policy;
-- run `gh pr merge`, enable auto-merge, or otherwise alter repository history;
+- enable auto-merge or merge a stale, closed, draft, blocked, comment, or request-changes PR;
 - push or auto-apply a suggested fix;
 - submit a formal review from an account other than the currently authenticated reviewer;
 - submit a formal review when the authenticated reviewer is the PR author;
+- merge from an account other than the explicitly authorized reviewer `kkbel`;
 - submit a duplicate review for the same head and policy marker;
 - re-review its own generated changes without a fresh, externally supplied commit.
