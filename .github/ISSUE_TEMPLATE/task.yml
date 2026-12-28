@@ -1,0 +1,50 @@
+name: Task
+description: 拆分一个已经确定范围的工程任务
+title: "[Task]: "
+labels:
+  - task
+  - status:ready
+body:
+  - type: textarea
+    id: objective
+    attributes:
+      label: 任务目标
+      description: 说明要交付的结果，以及它对应的 Issue、PRD 或决策。
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 范围
+      description: 列出需要修改和明确不修改的内容。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      description: 每一项都应该能由测试、命令或人工检查验证。
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 依赖与风险
+      description: 写明前置 Issue、外部服务、迁移和未验证项。
+  - type: textarea
+    id: implementation
+    attributes:
+      label: 实现提示
+      description: 可选。记录已有调查结果或建议的拆分方式。
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前检查
+      options:
+        - label: 任务范围足够小，可以在一个 PR 中完成或明确拆分。
+          required: true
+        - label: 验收标准已经写清楚。
+          required: true

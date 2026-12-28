@@ -99,3 +99,30 @@ git branch -d <your-branch>
 ```
 
 如果你的 Fork 仍保留旧分支，也可以在 GitHub 上删除对应的远程分支。
+
+## 8. Issue 驱动协作
+
+Issue 用来记录问题、需求、任务和设计讨论；Pull Request 用来提交代码、测试和审查证据。除紧急修复外，先创建或确认 Issue，再开始实现。
+
+### Issue 生命周期
+
+1. 使用对应模板创建 Issue，并写清背景、范围和验收标准。
+2. 维护者进行分诊，确认是否重复、补充优先级和里程碑，并添加负责人或 `help wanted`。
+3. 复杂需求先用 `Discussion` 达成方案，再拆成一个或多个 `Task`。
+4. 实现完成后创建 PR，使用 `Fixes #<issue-number>` 关联 Issue。
+5. PR 合并后由 GitHub 自动关闭已关联的 Issue；未完成的部分要创建后续 Issue，不要隐藏在评论里。
+
+### 标签约定
+
+- 类型：`bug`、`feature`、`task`、`discussion`、`docs`、`security`
+- 状态：`status:triage`、`status:ready`、`status:in-progress`、`status:blocked`
+- 优先级：`priority:high`、`priority:medium`、`priority:low`
+- 贡献入口：`good first issue`、`help wanted`
+
+标签只描述当前状态，不替代 Issue 内容。状态变化时维护者应同步更新标签。
+
+### PR 审查
+
+PR 必须说明关联 Issue、改动范围、验收标准、实际验证命令、未验证项、风险和回滚方式。审查意见应逐条回复；收到 `Request changes` 后，提交者在同一分支修改并重新申请审核。至少一名维护者批准、必要的检查通过且所有阻塞意见关闭后，才能合并到 `main`。
+
+安全漏洞不要公开创建 Issue。请按根目录 `SECURITY.md` 的说明使用 GitHub Security Advisory。

@@ -1,0 +1,31 @@
+name: Discussion
+description: 讨论设计、取舍或尚未确定的方向
+title: "[Discussion]: "
+labels:
+  - discussion
+  - status:triage
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: 背景
+      description: 说明当前情况和为什么需要讨论。
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: 核心问题
+      description: 用具体问题引导讨论。
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: 已考虑的方案
+      description: 列出方案、优缺点和约束。
+  - type: textarea
+    id: decision
+    attributes:
+      label: 决策记录
+      description: 讨论结束后由维护者填写结论、后续 Issue 和影响范围。
