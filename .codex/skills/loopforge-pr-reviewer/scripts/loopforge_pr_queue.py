@@ -103,6 +103,10 @@ def main() -> int:
         base_sha = pr.get("baseRefOid")
         if not isinstance(number, int) or not isinstance(head_sha, str) or not isinstance(base_sha, str):
             continue
+        # GitHub does not allow an author to approve their own pull request.
+        # Skip self-authored PRs so the event-driven queue does not retry them.
+        if ((pr.get("author") or {}).get("login")) == login:
+            continue
         try:
             reviews = list_reviews(args.repo, number)
         except RuntimeError as exc:
