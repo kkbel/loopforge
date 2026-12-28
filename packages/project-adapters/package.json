@@ -1,0 +1,10 @@
+{
+  "name": "@loopforge/project-adapters",
+  "version": "0.1.0",
+  "private": true,
+  "type": "commonjs",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "dependencies": {"@loopforge/core":"workspace:*"},
+  "scripts": {"build":"tsc -p tsconfig.json", "test":"pnpm build && node --test tests/*.test.cjs"}
+}

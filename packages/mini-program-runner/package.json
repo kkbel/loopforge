@@ -1,0 +1,9 @@
+{
+  "name": "@loopforge/mini-program-runner",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Programmable mini-program runtime adapter with explicit evidence levels",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {"build": "tsc -p tsconfig.json", "test": "pnpm build && node --test tests/*.test.cjs"}
+}

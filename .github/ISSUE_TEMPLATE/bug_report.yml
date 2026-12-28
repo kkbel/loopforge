@@ -1,0 +1,72 @@
+name: Bug report
+description: 报告可复现的缺陷或错误行为
+title: "[Bug]: "
+labels:
+  - bug
+  - status:triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢报告问题。请先搜索已有 Issue，避免重复提交。
+        安全漏洞请不要公开提交 Issue，参见仓库根目录的 `SECURITY.md`。
+  - type: input
+    id: summary
+    attributes:
+      label: 问题摘要
+      description: 用一句话描述实际问题。
+      placeholder: "例如：stateRoot 在仓库内时 bootstrap 仍然写入运行态"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境
+      description: 写明操作系统、Node、pnpm、分支或提交 SHA，以及相关运行时版本。
+      placeholder: |
+        OS:
+        Node:
+        pnpm:
+        Branch/SHA:
+        Runtime:
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      description: 提供最小、可重复的步骤和必要输入。
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 包括错误信息、退出码、日志或截图。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+      description: 明确说明应该发生什么。
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 证据与补充信息
+      description: 可附测试命令、最小仓库、日志或关联 Issue/PR。
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前检查
+      options:
+        - label: 我已搜索现有 Issue，确认不是重复问题。
+          required: true
+        - label: 我没有在此 Issue 中公开凭据、令牌或其他敏感信息。
+          required: true

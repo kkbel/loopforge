@@ -1,0 +1,9 @@
+{
+  "name": "@loopforge/virtual-shell",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "dependencies": {"ajv": "^8.20.0"},
+  "scripts": {"build": "tsc -p tsconfig.json", "test": "pnpm build && node --test tests/*.test.cjs"}
+}
