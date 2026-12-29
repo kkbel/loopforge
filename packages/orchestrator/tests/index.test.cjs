@@ -74,6 +74,23 @@ test('prepareWorktree runs before the first attempt and receives external paths'
   assert.equal(calls[0].artifactRoot,'/tmp/loopforge-artifacts');
 });
 
+test('preparation must explicitly succeed before starting a runtime',async()=>{
+  for (const [prepared,expected] of [
+    [{status:'unavailable',errorCode:'TOOL_MISSING'},'TOOL_MISSING'],
+    [{ok:true,errorCode:'INSTALL_FAILED'},'INSTALL_FAILED'],
+    [{},'WORKTREE_PREPARE_FAILED'],
+  ]) {
+    let called = false;
+    const run = await new Orchestrator({
+      prepareWorktreeRunner:()=>prepared,
+      runner:()=>{called=true;},
+    }).run();
+    assert.equal(called,false);
+    assert.equal(run.errorCode,expected);
+    if (prepared.status==='unavailable') assert.equal(run.state,'stop_with_unavailable');
+  }
+});
+
 test('capture may pause without a verifier, but resume needs one and never prepares again',async()=>{
   let prepared = 0;
   const observation = {sourceSha:'a'.repeat(40),buildId:'build',evidenceLevel:'code-static',artifactDigests:['b'.repeat(64)]};

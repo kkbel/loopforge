@@ -176,6 +176,14 @@ class RepairWorkspace extends PatchWorkspace {
     super(operator,base);
   }
 
+  context(ctx) {
+    // Point all checkout selectors at the patch without changing the lease
+    // used for observation and release.
+    const allocations = ctx.allocations?.worktree
+      ? {...ctx.allocations,worktree:this.repoRoot} : ctx.allocations;
+    return {...ctx,allocations,repoRoot:this.repoRoot,worktreeRoot:this.repoRoot};
+  }
+
   restore(receipts) {
     for (const {digest,checks} of receipts) {
       if (!/^[a-f0-9]{64}$/.test(digest) || !Array.isArray(checks) ||
@@ -189,7 +197,7 @@ class RepairWorkspace extends PatchWorkspace {
   }
 
   async repair(run,ctx,clock) {
-    const invoke = key => clock.call(()=>this.operator[key]({...ctx,repoRoot:this.repoRoot,signal:clock.signal}));
+    const invoke = key => clock.call(()=>this.operator[key](this.context({...ctx,signal:clock.signal})));
     const patch = this.stage(run,await invoke('propose'));
     this.store(patch);
     const receipt = {digest:patch.digest,base:this.base,iteration:ctx.iteration,files:patch.files,checks:[]};

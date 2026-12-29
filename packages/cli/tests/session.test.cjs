@@ -89,3 +89,41 @@ test('a failed prepare captures changes from the allocated checkout separately',
   assert.notEqual(row.worktreeId,row.executions[0].worktreeId);
   assert.deepEqual(row.executions[0].changes.files,[{path:'generated',status:'??'}]);
 });
+
+test('a leased loop runs repair checks, retry and cold capture against the same patched checkout',async t=>{
+  const {root,repoRoot,stateRoot,git,session} = setup(t);
+  fs.writeFileSync(path.join(repoRoot,'page.js'),'wrong');
+  git(repoRoot,'add','page.js');
+  git(repoRoot,'commit','-qm','add page');
+  const runner = path.join(root,'repair.cjs');
+  fs.writeFileSync(runner,`
+    const fs = require('node:fs'), path = require('node:path');
+    const read = ({repoRoot})=>fs.readFileSync(path.join(repoRoot,'page.js'),'utf8');
+    let lease, candidate;
+    exports.resourceKinds = ['worktree'];
+    exports.prepareWorktree = ctx=>{ lease=ctx.worktreeRoot; return {ok:read(ctx)==='wrong'}; };
+    const patched = ctx=>ctx.repoRoot===candidate && ctx.worktreeRoot===candidate && ctx.allocations.worktree===candidate &&
+      candidate!==lease && read(ctx)==='right';
+    exports.repair = {
+      repoRoot:${JSON.stringify(repoRoot)},stateRoot:${JSON.stringify(stateRoot)},allowFiles:['page.js'],
+      propose(ctx) {
+        candidate=ctx.repoRoot;
+        return {edits:[{path:'page.js',before:'wrong',after:'right'}]};
+      },
+      changedTests:ctx=>({ok:patched(ctx)}),h5Smoke:()=>({ok:true}),neighborSmoke:()=>({ok:true}),
+    };
+    const observation = digit=>({sourceSha:'a'.repeat(40),buildId:'page',evidenceLevel:'h5-runtime',
+      artifactDigests:[digit.repeat(64)]});
+    exports.run = ctx=>patched(ctx) ? observation('b') : {errorCode:'SELECTOR_NOT_FOUND'};
+    exports.cleanContext = ctx=>({ok:patched(ctx),cleanContext:true,hardReload:true,observation:observation('c')});
+  `);
+  const previous = process.env.LOOPFORGE_RUNNER;
+  t.after(()=>{ if (previous === undefined) delete process.env.LOOPFORGE_RUNNER; else process.env.LOOPFORGE_RUNNER=previous; });
+  process.env.LOOPFORGE_RUNNER=runner;
+  const {run}=await commandResult('loop',{repoRoot,stateRoot,maxIterations:2,pauseBeforeVerdict:true});
+  assert.equal(run.state,'verdict',run.errorCode);
+  assert.deepEqual(run.pending.artifactDigests,['c'.repeat(64)]);
+  assert.deepEqual((await session(repoRoot,'list')).failures,{SELECTOR_NOT_FOUND:1});
+  assert.equal(fs.readFileSync(path.join(repoRoot,'page.js'),'utf8'),'wrong');
+  assert.equal(run.quarantine,undefined);
+});

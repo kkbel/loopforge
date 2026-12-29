@@ -70,7 +70,10 @@ signal         cancellation signal
 
 The hook can install dependencies separately in each component, generate
 ignored local configuration, start a project-specific service, or return a
-structured unavailable result. Dependency caches may be shared, but
+structured unavailable result. Return `{ok: true}` on success, or e.g.
+`{ok: false, status: "unavailable", errorCode: "TOOL_MISSING"}` to stop before
+launch. An empty result or contradictory failure fields cannot signal success.
+Dependency caches may be shared, but
 `node_modules`, virtual environments and generated build directories belong to
 the worktree or to an explicitly leased external directory.
 
@@ -84,6 +87,12 @@ The same context is passed to `run()` and `cleanContext()`. When a worktree
 resource is requested, the CLI uses its allocated path as `repoRoot` for those
 hooks. Project processes should write evidence through `artifactRoot` or their
 lease allocations, never by guessing a path inside the repository.
+
+During a repair, `repoRoot`, `worktreeRoot` and the adapter's view of
+`allocations.worktree` (if leased) point to the private patched checkout for
+checks, retries and cold captures. The lease itself stays on the original
+checkout. Preparation runs once per lease; a repair must use the supplied
+paths and keep dependencies and build output outside the private checkout.
 
 ## Adapter selection
 
