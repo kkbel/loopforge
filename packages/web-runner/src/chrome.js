@@ -168,10 +168,12 @@ async function createTestChrome({executable,origin,privateRoot,timeoutMs=20000})
     pending={id:randomUUID(),step:{action:'shutdown'},reject:()=>{},resolve:()=>{}};
     return limit(exited,timeoutMs,'RUNTIME_EXIT_TIMEOUT');
   }
-  async function close() {
+  async function close({discardProfile=false}={}) {
     if (closed) return;
     closed=true;
-    try { if (connected && browser && !pending) await stop(); }
+    // Closing the last window need not exit Chrome on macOS. A disposable
+    // profile needs only process teardown, never a reusable restart receipt.
+    try { if (!discardProfile && connected && browser && !pending) await stop(); }
     finally {
       server.close();
       server.closeAllConnections();

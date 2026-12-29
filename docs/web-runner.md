@@ -83,6 +83,33 @@ from `[lf-bridge]` messages, warning/error levels and exception counts.
 Sanitize identifying path segments before `freezeSuite`. Use `close()` even
 after failure; a forced cleanup never proves a successful restart.
 
+## Anonymous pages
+
+`captureChromeSuite` runs a trusted list of anonymous routes in a new,
+disposable Chrome profile. Supply a loopback server for the duration of each
+call. The server must serve the same build for both calls, and the operator
+must close it even on failure.
+
+```js
+const observation = await captureChromeSuite({
+  executable, privateRoot: context.allocations['browser-profile'],
+  origin: `http://127.0.0.1:${context.allocations.port}`,
+  store, scope: {productId: context.productId}, sourceSha, buildId,
+  signal: context.signal, hardReload: context.phase === 'clean-context',
+  scenarios: [{id:'login', route:'/login', marker:'Sign in',
+    selector:'h1', required:['form input[type="password"]', 'form button[type="submit"]']}],
+});
+```
+
+Return the observation directly from `run()`. For `cleanContext()`, call
+the suite again with `hardReload:true` and return
+`{cleanContext:true, hardReload:true, observation}` after it succeeds.
+The suite opts into `includeDocument` on open and reload, recording the
+main document path and response status alongside any `/api/` traffic.
+It binds the browser's document ID to each screenshot so identical pixels
+on separate navigations still produce distinct receipts. A document 200
+does not test authentication or backend availability.
+
 ## CLI and MCP
 
 Set `LOOPFORGE_RUNNER` to a trusted absolute CommonJS path outside the project, state and evidence roots. The module can export:

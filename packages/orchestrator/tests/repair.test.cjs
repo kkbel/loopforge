@@ -42,6 +42,8 @@ test('applies a minimal repair in a private worktree, archives, releases and res
   assert.deepEqual(fs.readdirSync(path.join(config.repair.stateRoot,'repairs')),[`${paused.repairs[0].digest}.json`]);
   const done=await new Orchestrator({verifier:config.verifier}).resume(paused.runId,{checkpoint:paused});
   assert.equal(done.result.verdict.verdict,'pass');
+  assert.equal(done.events[done.repairs[0].iteration].failure.class,'SELECTOR_NOT_FOUND');
+  assert.deepEqual(done.repairs[0].files,['page.js']);
 });
 
 test('rejects overspend, unauthorized edits and failed regressions; preserves the source',async t=>{

@@ -55,8 +55,22 @@ test('CLI loop retries failures, uses signed static verification, fails on tampe
   assert.deepEqual(run.events.map(e=>e.verdict),['fail','pass']);
   assert.equal(verifyVerdict(run.result.verdict,publicKey),true);
   assert.equal(run.evidenceLevel,'code-static');
+  const history = invoke(0,'session','list','--run',run.runId);
+  assert.deepEqual(history.outcomes,{pass:1});
+  assert.deepEqual(history.failures,{NETWORK_CONTRACT_FAILED:1});
+  assert.equal(history.records[0].changes.unavailable,true);
   const failed = invoke(1,'loop','--scenario','retry','--max-iterations','1');
   assert.equal(failed.run.errorCode,'NETWORK_CONTRACT_FAILED');
+  const page = invoke(0,'session','list','--offset','1','--limit','1');
+  assert.equal(page.total,2);
+  assert.deepEqual(page.records.map(item=>item.runId),[run.runId]);
+  assert.deepEqual(page.failures,{NETWORK_CONTRACT_FAILED:2});
+  const analysis = invoke(0,'session','analyze','--limit','1','--scenario','retry');
+  assert.equal(analysis.coverage.total,2);
+  assert.equal(analysis.recommendations[0].recoveredRuns,1);
+  assert.equal(analysis.recommendations[0].code,'NETWORK_CONTRACT_FAILED');
+  assert.deepEqual(invoke(0,'evolve','status').result.analysis.recommendations,analysis.recommendations);
+  assert.equal(invoke(0,'session','analyze','--scenario','other').coverage.total,0);
   fs.writeFileSync(object,'{}');
   assert.equal(invoke(1,'run','--scenario','capture').run.errorCode,'VERIFIER_ARTIFACT_MISMATCH');
   assert.equal((await manager.list()).filter(l=>l.state==='active').length,0);
@@ -67,10 +81,45 @@ test('a new CLI process resumes at verification without replaying the runner',as
   const paused = invoke(130,'run','--run','continuation','--pause-before-verdict');
   assert.equal(paused.run.state,'verdict');
   assert.equal(paused.run.finalized,false);
+  assert.deepEqual(invoke(0,'session','list').outcomes,{open:1});
   const done = invoke(0,'resume','--run','continuation');
   assert.equal(done.run.finalized,true);
+  assert.deepEqual(invoke(0,'session','list').outcomes,{pass:1});
   assert.equal(fs.readFileSync(calls,'utf8'),'x');
   assert.equal(invoke(2,'resume','--run','continuation').errorCode,'RUN_FINALIZED');
+});
+test('auto proposals are product scoped; evaluation uses operator measurements and rejects absent gates',async t=>{
+  const {invoke,env} = await fixture(t);
+  const scope = ['--product-id','web'];
+  const evolve = (...args)=>invoke(0,'evolve',...args,...scope).result;
+  evolve('auto','on');
+  const fail = ()=>invoke(1,'run','--scenario','retry',...scope);
+  assert.equal(fail().proposals.created,0);
+  assert.equal(fail().proposals.created,1);
+  assert.equal(fail().proposals.skipped.existing,1);
+  assert.equal(invoke(0,'evolve','status').result.sessionEvolution.candidates.length,0);
+  const [candidate] = evolve('status').sessionEvolution.candidates;
+  assert.equal(candidate.behavior.evidence.length,2);
+  assert.equal(candidate.status,'proposed');
+  const target = ['--candidate',candidate.candidateId];
+  assert.equal(invoke(2,'evolve','evaluate',...target).errorCode,'EVOLUTION_CANDIDATE_NOT_FOUND');
+  assert.equal(invoke(2,'evolve','evaluate',...target,...scope).errorCode,'EVALUATOR_NOT_CONFIGURED');
+  fs.appendFileSync(env.LOOPFORGE_RUNNER,`
+    const gate = candidate=>({passed:candidate.behavior.operation==='scenarioRegression'});
+    exports.evaluation={measure:()=>({quality:1,cost:2,resource:1,trace:'operator-secret'}),
+      frozenReplay:gate,hiddenHoldout:gate,mutationTest:gate,budget:{minQuality:0.9,maxCost:3,maxResource:2}};
+  `);
+  assert.equal(evolve('evaluate',...target).passed,true);
+  assert.doesNotMatch(JSON.stringify(evolve('status')),/operator-secret/);
+  assert.equal(evolve('status').sessionEvolution.activeVersion,null);
+  const folder = path.join(env.LOOPFORGE_STATE_ROOT,'evolution');
+  const archive = fs.readdirSync(folder).find(file=>file.endsWith('.json'));
+  fs.writeFileSync(path.join(folder,archive),'invalid');
+  const verified = invoke(0,'run','--scenario','capture',...scope);
+  assert.equal(verified.run.result.verdict.signed,true);
+  assert.equal(verified.proposals.errorCode,'EVOLUTION_PROPOSAL_FAILED');
+  evolve('auto','off');
+  assert.equal(fail().proposals,undefined);
 });
 test('live H5 resume pins the policy across processes and freezes only the cold artifact',async t=>{
   const {invoke,env,publicKey}=await fixture(t);

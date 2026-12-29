@@ -219,6 +219,17 @@ test('a late extension response cannot complete a later action; process exit rej
   await runtime.close();
 });
 
+test('discarding a one-shot profile reaps the owned process without issuing a restart receipt',async t=>{
+  const fixture=await transport(t);
+  const runtime=await fixture.create();
+  const {child}=await fixture.start(runtime);
+  assert.equal(await runtime.close({discardProfile:true}),undefined);
+  assert.equal(child.killed,true);
+  assert.equal(fixture.server.closed,true);
+  assert.equal((await fs.readdir(fixture.privateRoot)).some(name=>name.startsWith('chrome-')),false);
+  await assert.rejects(runtime.start(),{code:'RUNTIME_ALREADY_STARTED'});
+});
+
 test('an extension handshake timeout terminates the dedicated child and refuses further actions',async t=>{
   const fixture=await transport(t,75);
   const runtime=await fixture.create();
@@ -269,6 +280,7 @@ async function worker(steps) {
       attach:async({tabId})=>actions.push(['attach',tabId]),
       sendCommand:async({tabId},method,params)=>{
         commands.push([tabId,method,params]);
+        if (method==='Page.getFrameTree') return {frameTree:{frame:{id:'top'}}};
         if (method==='Accessibility.getFullAXTree') return {nodes:[
           {name:{value:'Continue'}},{name:{value:'Continue'},ignored:true},{name:{value:'private text'}},
         ]};
@@ -292,7 +304,7 @@ async function worker(steps) {
         args,HTMLInputElement:Input,InputEvent,Event:InputEvent,location:{origin:state.actualOrigin??origin},
         document:{querySelectorAll:()=>state.nodes},getComputedStyle:n=>({visibility:n.hidden?'hidden':'visible'}),
       };
-      return [{result:vm.runInNewContext(`(${func.toString()})(...args)`,world)}];
+      return [{documentId:state.documentId,result:vm.runInNewContext(`(${func.toString()})(...args)`,world)}];
     }},
   };
   state.event=(method,data,tabId=page.id)=>onEvent({tabId},method,data);
@@ -376,6 +388,25 @@ test('isolated interactions require a single enabled match and never echo form d
   assert.equal(state.field.length,13);
   assert.deepEqual(state.actions.filter(x=>typeof x==='string'),['focus','input','change','click']);
   assert.doesNotMatch(JSON.stringify(state.results),/private input|test-transport/);
+});
+
+test('document evidence requires opt-in, main frame and the exact route, and changes after reload',async()=>{
+  const response = s => {
+    for (const [frameId,url] of [['child','/login'],['top','/login?private'],['top','/login']]) {
+      s.event('Network.responseReceived',{frameId,type:'Document',response:{url:origin+url,status:200}});
+    }
+  };
+  const {results} = await worker([
+    {action:'open',route:'/login'},
+    {action:'events',before:response},
+    {action:'open',route:'/login',includeDocument:true},
+    {action:'capture',text:'Continue',before:response},
+    {action:'reload',includeDocument:true},
+    {action:'capture',text:'Continue',before:response},
+  ]);
+  assert.deepEqual(results[1].result.network,[]);
+  for (const i of [3,5]) assert.deepEqual(results[i].result.network,[{url:'/login',status:200}]);
+  assert.notEqual(results[3].result.documentId,results[5].result.documentId);
 });
 
 test('worker records only scoped network metadata and discards captures when the route changes',async()=>{

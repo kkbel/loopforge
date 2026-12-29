@@ -51,7 +51,7 @@ test('redirect before input, missing hard reload and mislabeled captures fail cl
   await assert.rejects(runExtensionSpec(options,spec),{code:'CLEAN_CONTEXT_REQUIRED'});
   const page={...await options.read(),scenarioId:'one',screenshot:'/9j/AA==',url:options.origin};
   for (const patch of [{evidenceLevel:'virtual-shell'},{simulated:true},{productId:'other'},
-    {console:[{message:'Bearer sensitive'}]},{network:[{headers:{}}]}]) {
+    {console:[{message:'Bearer sensitive'}]},{network:[{headers:{}}]},{documentId:'arbitrary text'}]) {
     await assert.rejects(freezeSuite({...options,scenarioIds:['one'],captures:[{...page,...patch}]}),/EVIDENCE_/);
   }
   assert.equal(records.length,0);

@@ -37,6 +37,8 @@ test("GC rechecks the actual listener and ownership marker before removing files
   assert.match((await manager.gcApply(plan)).skipped[0]!.reason,/INVALID_OWNERSHIP/);
   await writeFile(marker,original);
   await symlink(options.stateRoot,join(dir,"escape"),"junction");
+  // The target contains the link itself. Quota accounting must not follow it.
+  assert.ok((await manager.inventory()).bytes > 0);
   assert.match((await manager.gcApply(plan)).skipped[0]!.reason,/UNSAFE_RESOURCE_PATH/);
   assert.equal(await readFile(join(dir,"file"),"utf8"),"local");
 });

@@ -82,8 +82,10 @@ async function freezeSuite({store,scope,sourceSha,buildId,origin,scenarioIds,cap
         !capture.dom || !capture.accessibility || !Array.isArray(capture.console) ||
         !Array.isArray(capture.bridge) || !capture.network?.length ||
         !/^(?:iVBORw0KGgo|\/9j\/|UklGR)/.test(capture.screenshot)) throw reject('EVIDENCE_INVALID');
-    const {scenarioId,url,dom,accessibility,console:messages,bridge,network,screenshot,pageErrors}=capture;
-    const record={...binding,scenarioId,url,dom,accessibility,console:messages,bridge,network,screenshot,pageErrors};
+    const {scenarioId,url,documentId,dom,accessibility,console:messages,bridge,network,screenshot,pageErrors}=capture;
+    if (documentId!==undefined && (typeof documentId!=='string' ||
+        !/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(documentId))) throw reject('EVIDENCE_INVALID');
+    const record={...binding,scenarioId,url,documentId,dom,accessibility,console:messages,bridge,network,screenshot,pageErrors};
     return JSON.stringify(record,(key,value)=>{
       if (/^(?:password|token|accessToken|refreshToken|secret|cookie|authorization|storageState|headers|otp|sessionStorage|localStorage)$/i.test(key) ||
           (typeof value==='string' && /(?:\bbearer\s+\S+|(?:access_token|password|secret|authorization|cookie)\s*[:=]\s*\S+|:\/\/[^/\s]+:[^/\s]+@)/i.test(value))) {

@@ -87,13 +87,16 @@ async function verifyDirectory(path: string) {
 }
 
 // Never follow links (including Windows junctions), or traverse a mounted volume.
-async function treeSize(root: string, device?: number): Promise<number> {
+async function treeSize(root: string, device?: number, accounting = false): Promise<number> {
   const info = await lstat(root);
+  // npm .bin links and browser profile links are normal during a lease.
+  // Count only the link itself. Cleanup preflight still rejects every link.
+  if (accounting && info.isSymbolicLink()) return info.size;
   if (info.isSymbolicLink() || (device !== undefined && info.dev !== device)) throw fail("UNSAFE_RESOURCE_PATH");
   if (info.isFile()) return info.size;
   if (!info.isDirectory()) throw fail("UNSAFE_RESOURCE_PATH");
   let total = 0;
-  for (const name of await readdir(root)) total += await treeSize(join(root, name), info.dev);
+  for (const name of await readdir(root)) total += await treeSize(join(root, name), info.dev, accounting);
   return total;
 }
 
@@ -139,7 +142,7 @@ export class ManagedResources {
   async usage() {
     if (!(await exists(this.owned))) return { bytes: 0, ids: [] as string[] };
     await verifyDirectory(this.owned);
-    return { bytes: await treeSize(this.owned), ids: await readdir(this.owned) };
+    return { bytes: await treeSize(this.owned, undefined, true), ids: await readdir(this.owned) };
   }
 
   /** Report only lease-scoped resources. A listening socket is not proof of ownership. */

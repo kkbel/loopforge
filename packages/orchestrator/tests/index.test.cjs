@@ -47,6 +47,48 @@ test('bounded retry requires explicit async verifier and releases lease',async t
   assert.equal((await resourceManager.get(result.leaseId)).state,'idle');
 });
 
+test('prepareWorktree runs before the first attempt and receives external paths',async t=>{
+  const resourceManager = resources(t);
+  const calls = [];
+  const verifier = {run:async()=>({verdict:'pass',signed:true,evidenceLevel:'code-static'})};
+  const result = await new Orchestrator({
+    resourceManager,
+    prepareWorktreeRunner:async context=>{
+      calls.push({phase:context.phase,repoRoot:context.repoRoot,stateRoot:context.stateRoot,artifactRoot:context.artifactRoot});
+      return {ok:true};
+    },
+    runner:async context=>{
+      calls.push({phase:'run',repoRoot:context.repoRoot,stateRoot:context.stateRoot,artifactRoot:context.artifactRoot});
+      return {sourceSha:'s',buildId:'b',evidenceLevel:'code-static',artifactDigests:['a'.repeat(64)]};
+    },
+    verifier,
+  }).run({
+    resourceKinds:[],
+    repoRoot:'/tmp/project',
+    stateRoot:'/tmp/loopforge-state',
+    artifactRoot:'/tmp/loopforge-artifacts',
+  });
+  assert.equal(result.finalized,true);
+  assert.deepEqual(calls.map(item=>item.phase),['prepare-worktree','run']);
+  assert.equal(calls[0].stateRoot,'/tmp/loopforge-state');
+  assert.equal(calls[0].artifactRoot,'/tmp/loopforge-artifacts');
+});
+
+test('capture may pause without a verifier, but resume needs one and never prepares again',async()=>{
+  let prepared = 0;
+  const observation = {sourceSha:'a'.repeat(40),buildId:'build',evidenceLevel:'code-static',artifactDigests:['b'.repeat(64)]};
+  const engine = new Orchestrator({
+    prepareWorktreeRunner:async()=>{prepared++;return {ok:true};},
+    runner:async()=>observation,
+  });
+  const paused = await engine.run({pauseBeforeVerdict:true});
+  assert.equal(paused.finalized,false);
+  assert.deepEqual(paused.pending,observation);
+  const result = await engine.resume(paused.runId);
+  assert.equal(result.errorCode,'VERIFIER_NOT_CONFIGURED');
+  assert.equal(prepared,1);
+});
+
 test('H5 runtime cannot receive a final verdict without clean context hard reload',async t=>{
   const resourceManager = resources(t);
   const verifier = {run:async()=>({verdict:'pass',signed:true,evidenceLevel:'h5-runtime'})};

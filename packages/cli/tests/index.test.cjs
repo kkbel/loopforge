@@ -92,6 +92,48 @@ test('doctor creates usable external state and artifact roots', async () => {
   await fs.rm(state, { recursive: true, force: true });
 });
 
+test('doctor exposes project adapter requirements separately from state health', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'loopforge-project-doctor-'));
+  await fs.mkdir(path.join(root, '.git'));
+  await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'composite', scripts: {} }));
+  await fs.mkdir(path.join(root, 'backend'));
+  await fs.writeFile(path.join(root, 'backend', 'package.json'), JSON.stringify({ name: 'backend', scripts: { build: 'make' } }));
+  const result = await doctor({
+    repoRoot: root,
+    stateRoot: path.join(root, '..', 'loopforge-project-doctor-state'),
+    artifactRoot: path.join(root, '..', 'loopforge-project-doctor-artifacts'),
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.checks.project.needsAdapter, true);
+  assert.equal(result.checks.project.warnings[0].code, 'PROJECT_ADAPTER_REQUIRED');
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+test('doctor reports the trusted preparation hook and missing runtime hook', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'loopforge-runner-doctor-'));
+  const runnerRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'loopforge-runner-config-'));
+  const runner = path.join(runnerRoot, 'runner.cjs');
+  await fs.writeFile(runner, 'exports.prepareWorktree = async () => ({ok:true});');
+  const previous = process.env.LOOPFORGE_RUNNER;
+  process.env.LOOPFORGE_RUNNER = runner;
+  try {
+    const result = await doctor({
+      repoRoot: root,
+      stateRoot: path.join(root, '..', 'loopforge-runner-doctor-state'),
+      artifactRoot: path.join(root, '..', 'loopforge-runner-doctor-artifacts'),
+    });
+    assert.equal(result.checks.project.runnerConfigured, true);
+    assert.equal(result.checks.project.hooks.prepareWorktree, true);
+    assert.equal(result.checks.project.hooks.run, false);
+    assert.equal(result.checks.project.warnings[0].code, 'PROJECT_RUNTIME_REQUIRED');
+  } finally {
+    if (previous === undefined) delete process.env.LOOPFORGE_RUNNER;
+    else process.env.LOOPFORGE_RUNNER = previous;
+    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(runnerRoot, { recursive: true, force: true });
+  }
+});
+
 test('all commands reject internal state, artifact and escaping run paths before writing', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lf-layout-'));
   t.after(() => fs.rm(root, {recursive:true, force:true}));
