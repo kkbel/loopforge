@@ -60,6 +60,17 @@ test("composite adapter prepares each component inside the managed worktree", as
   assert.deepEqual(result.components, [{ id: "backend", root: "backend", installed: false }]);
   assert.throws(() => a.createCompositeAdapter({ components: [{ root: "../outside" }] }), { message: "INVALID_COMPONENT_ROOT" });
 });
+test("composite adapter rejects symlinked components outside the managed worktree", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "loopforge-composite-"));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "loopforge-outside-"));
+  fs.symlinkSync(outside, path.join(root, "backend"), "junction");
+  const adapter = a.createCompositeAdapter({
+    components: [{ id: "backend", root: "backend", packageManager: "npm" }],
+    install: false,
+  });
+  const result = await adapter.prepareWorktree({ repoRoot: root, worktreeRoot: root });
+  assert.deepEqual(result, { ok: false, errorCode: "COMPONENT_SYMLINK", component: "backend" });
+});
 test("portable project config adds non-package components and overrides commands", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "loopforge-config-"));
   fs.writeFileSync(path.join(root, "loopforge.project.json"), JSON.stringify({

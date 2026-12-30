@@ -106,6 +106,28 @@ test('capture may pause without a verifier, but resume needs one and never prepa
   assert.equal(prepared,1);
 });
 
+test('a resumed verdict retry reuses the prepared worktree lease',async()=>{
+  let prepared = 0;
+  let attempts = 0;
+  const observation = {sourceSha:'a'.repeat(40),buildId:'build',evidenceLevel:'code-static',artifactDigests:['b'.repeat(64)]};
+  const first = new Orchestrator({
+    prepareWorktreeRunner:async()=>{prepared++;return {ok:true};},
+    runner:async()=>observation,
+  });
+  const paused = await first.run({pauseBeforeVerdict:true});
+  const second = new Orchestrator({
+    prepareWorktreeRunner:async()=>{prepared++;return {ok:true};},
+    runner:async()=>observation,
+    verifier:{run:async()=>++attempts === 1
+      ? {verdict:'fail',errorCode:'NETWORK_CONTRACT_FAILED'}
+      : {verdict:'pass',signed:true,evidenceLevel:'code-static'}},
+  });
+  const result = await second.resume(paused.runId,{checkpoint:paused});
+  assert.equal(result.finalized,true);
+  assert.equal(prepared,1);
+  assert.deepEqual(result.events.map(event=>event.verdict),['fail','pass']);
+});
+
 test('H5 runtime cannot receive a final verdict without clean context hard reload',async t=>{
   const resourceManager = resources(t);
   const verifier = {run:async()=>({verdict:'pass',signed:true,evidenceLevel:'h5-runtime'})};

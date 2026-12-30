@@ -58,7 +58,7 @@ async function doctor(options = {}) {
   } catch (e) {
     projectCheck = { ok: false, errors: [{ code: e.code || 'PROJECT_DETECT_FAILED', message: e.message }] };
   }
-  const ok = errors.length === 0;
+  const ok = errors.length === 0 && projectCheck?.ok === true;
   const external = !errors.includes('STATE_ROOT_INSIDE_REPOSITORY');
   const checks = {
     repository: { ok: true, root: paths.repoRoot }, stateRoot: { ok, path: paths.stateRoot, external },

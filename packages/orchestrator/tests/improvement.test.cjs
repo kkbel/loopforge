@@ -13,6 +13,7 @@ function setup(t) {
   fs.mkdirSync(repoRoot); fs.mkdirSync(stateRoot);
   const git = (...args)=>execFileSync('git',['-C',repoRoot,...args],{stdio:'pipe'});
   git('init','-q');
+  fs.writeFileSync(path.join(repoRoot,'.gitignore'),'dist/\n');
   fs.writeFileSync(path.join(repoRoot,'page.js'),'module.exports = "wrong";\n');
   git('add','.'); git('-c','user.name=test','-c','user.email=test@example.invalid','commit','-qm','base');
   const run = cwd=>execFileSync(process.execPath,['-p','require("./page.js")'],{cwd,encoding:'utf8'}).trim();
@@ -76,4 +77,18 @@ test('never executes candidate text as a command and stops on unavailable config
   assert.equal(fs.existsSync('/tmp/unsafe'),false);
   await assert.rejects(executeImprovement({candidate:{...candidate,behavior:{operation:'repairRegression',code:'SELECTOR_NOT_FOUND'}},
     ...c,operator:{...c.operator,checks:{}} ,evaluate}),/IMPROVEMENT_NOT_CONFIGURED/);
+});
+
+test('ignored build outputs do not quarantine a valid candidate',async t=>{
+  const c=setup(t);
+  c.operator.checks.changedTests=({repoRoot})=>{
+    fs.mkdirSync(path.join(repoRoot,'dist'),{recursive:true});
+    fs.writeFileSync(path.join(repoRoot,'dist','generated.js'),'generated');
+    return {ok:c.run(repoRoot)==='right'};
+  };
+  const report=await executeImprovement({candidate:{candidateId:'rsi-test',digest:'a'.repeat(64),
+    behavior:{operation:'repairRegression',code:'SELECTOR_NOT_FOUND'}},...c,evaluate});
+  assert.equal(report.passed,true);
+  assert.equal(report.quarantine,undefined);
+  assert.equal(c.run(c.repoRoot),'wrong');
 });

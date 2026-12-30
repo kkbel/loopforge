@@ -104,7 +104,7 @@ class Orchestrator {
           HARNESS_WORKTREE_ID: identity.worktreeId,
         },
       };
-      let preparedLease = false;
+      let preparedLease = run.prepared?.ok === true;
       // Verdict-only resumes need no checkout unless verification requests a retry.
       // In that case the next patch must build on the captured candidate.
       const ensureCandidate = () => {

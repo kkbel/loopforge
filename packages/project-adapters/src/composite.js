@@ -183,12 +183,35 @@ function createCompositeAdapter({ components = [], install = true, timeoutMs = 9
     resourceKinds: ["worktree", "port"],
     async prepareWorktree(context = {}) {
       const root = path.resolve(context.worktreeRoot || context.repoRoot || process.cwd());
+      let canonicalRoot;
+      try {
+        canonicalRoot = fs.realpathSync.native(root);
+      } catch {
+        return { ok: false, errorCode: "WORKTREE_NOT_FOUND" };
+      }
       const prepared = [];
       for (const item of configured) {
-        const componentRoot = path.resolve(root, item.root);
-        const relative = path.relative(root, componentRoot);
-        if (relative.startsWith("..") || path.isAbsolute(relative) || !fs.existsSync(componentRoot)) {
+        const lexicalRoot = path.resolve(root, item.root);
+        const relative = path.relative(root, lexicalRoot);
+        if (relative.startsWith("..") || path.isAbsolute(relative) || !fs.existsSync(lexicalRoot)) {
           return { ok: false, errorCode: "COMPONENT_NOT_FOUND", component: item.id || item.root };
+        }
+        let componentRoot;
+        try {
+          const stat = fs.lstatSync(lexicalRoot);
+          if (stat.isSymbolicLink()) {
+            return { ok: false, errorCode: "COMPONENT_SYMLINK", component: item.id || item.root };
+          }
+          if (!stat.isDirectory()) {
+            return { ok: false, errorCode: "COMPONENT_NOT_FOUND", component: item.id || item.root };
+          }
+          componentRoot = fs.realpathSync.native(lexicalRoot);
+        } catch {
+          return { ok: false, errorCode: "COMPONENT_NOT_FOUND", component: item.id || item.root };
+        }
+        const canonicalRelative = path.relative(canonicalRoot, componentRoot);
+        if (canonicalRelative.startsWith("..") || path.isAbsolute(canonicalRelative)) {
+          return { ok: false, errorCode: "COMPONENT_OUTSIDE_WORKTREE", component: item.id || item.root };
         }
         if (!install || !item.installCommand) {
           prepared.push({ id: item.id || item.root, root: item.root, installed: false });

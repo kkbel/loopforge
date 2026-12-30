@@ -155,7 +155,9 @@ class PatchWorkspace {
     for (const [name,digest] of this.modified) {
       if (sha(fs.readFileSync(this.file(name))) !== digest) stop('CANDIDATE_CHANGED');
     }
-    const dirty = git(this.repoRoot,'status','--porcelain','--ignored','-z').split('\0').filter(Boolean);
+    // Ignored build outputs are expected side effects of candidate checks.
+    // Tracked changes and unauthorized untracked files remain failures.
+    const dirty = git(this.repoRoot,'status','--porcelain','-z').split('\0').filter(Boolean);
     if (dirty.some(row => !row.startsWith(' M ') || !this.modified.has(row.slice(3)))) stop('CANDIDATE_CHANGED');
     return dirty.length;
   }
