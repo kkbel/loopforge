@@ -89,6 +89,34 @@ test("isolated evaluator seals a static capture, verifiable with the independent
   assert.deepEqual(verdict.layers, claims);
 });
 
+test("isolated evaluator verifies a trusted command receipt without UI layers", async t => {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "loopforge-command-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const trustRoot = path.join(root, "operator");
+  const artifactRoot = path.join(root, "evidence");
+  fs.mkdirSync(trustRoot, { mode: 0o700 });
+  const store = await new ArtifactStore(artifactRoot).init();
+  const binding = { sourceSha: "c".repeat(40), buildId: "verify-1", evidenceLevel: "code-static" };
+  const observation = { ...binding, kind: "command", command: "npm run verify", exitCode: 0, status: "passed" };
+  const { digest } = await store.put(JSON.stringify(observation));
+  const input = { ...binding, artifactDigests: [digest] };
+  const manifest = createManifest({
+    ...input,
+    expected: { type: "command", command: "npm run verify", exitCode: 0 },
+  });
+  fs.writeFileSync(path.join(trustRoot, "manifest.json"), JSON.stringify(manifest));
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  fs.writeFileSync(path.join(trustRoot, "signer.pem"), privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
+  const verifier = new Verifier({ trustRoot, artifactRoot, manifestSha: manifest.manifestSha });
+  const verdict = verifier.run(input);
+  assert.equal(verdict.verdict, "pass", JSON.stringify(verdict));
+  assert.deepEqual(verdict.layers, { command: true });
+  assert.equal(verifyVerdict(verdict, publicKey), true);
+  const tampered = await store.put(JSON.stringify({ ...observation, command: "npm test" }));
+  const failed = verifier.run({ ...input, artifactDigests: [tampered.digest] });
+  assert.equal(failed.errorCode, "VERIFIER_BINDING_MISMATCH");
+});
+
 test("wrong origin, absent objects and tampering fail even with all positive claims", async t => {
   const { verifier, input, file } = await fixture(t);
   for (const change of [
