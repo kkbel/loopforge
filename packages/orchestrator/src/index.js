@@ -104,7 +104,13 @@ class Orchestrator {
           HARNESS_WORKTREE_ID: identity.worktreeId,
         },
       };
-      let preparedLease = run.prepared?.ok === true;
+      const preparationIdentity = {
+        leaseId: lease?.leaseId ?? null,
+        worktreeRoot: baseContext.worktreeRoot ?? baseContext.repoRoot ?? null,
+      };
+      let preparedLease = run.prepared?.ok === true
+        && (run.prepared.leaseId ?? null) === preparationIdentity.leaseId
+        && (run.prepared.worktreeRoot ?? null) === preparationIdentity.worktreeRoot;
       // Verdict-only resumes need no checkout unless verification requests a retry.
       // In that case the next patch must build on the captured candidate.
       const ensureCandidate = () => {
@@ -125,7 +131,12 @@ class Orchestrator {
               status:prepared?.status,verdict:prepared?.verdict};
           }
           preparedLease = true;
-          run.prepared = {ok:true, at:new Date().toISOString()};
+          run.prepared = {
+            ok: true,
+            at: new Date().toISOString(),
+            leaseId: preparationIdentity.leaseId,
+            worktreeRoot: preparationIdentity.worktreeRoot,
+          };
           await this.save(run);
         }
         let failure;

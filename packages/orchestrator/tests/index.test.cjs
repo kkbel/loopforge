@@ -128,6 +128,49 @@ test('a resumed verdict retry reuses the prepared worktree lease',async()=>{
   assert.deepEqual(result.events.map(event=>event.verdict),['fail','pass']);
 });
 
+test('a paused physical lease prepares the newly allocated worktree before retry',async t=>{
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'lf-physical-resume-'));
+  const repoRoot = path.join(root,'repo');
+  const stateRoot = path.join(root,'state');
+  t.after(()=>{
+    try {
+      require('node:child_process').execFileSync('git',['worktree','prune'],{cwd:repoRoot,stdio:'ignore'});
+    } catch {}
+    fs.rmSync(root,{recursive:true,force:true});
+  });
+  fs.mkdirSync(repoRoot);
+  fs.mkdirSync(stateRoot);
+  const git = (...args)=>require('node:child_process').execFileSync('git',args,{cwd:repoRoot,stdio:'pipe'});
+  git('init','-q');
+  fs.writeFileSync(path.join(repoRoot,'page.js'),'module.exports = "ready";\n');
+  git('add','page.js');
+  git('-c','user.name=tests','-c','user.email=fixture@example.invalid','commit','-qm','fixture');
+  const resourceManager = new ResourceManager({stateRoot,repositoryRoot:repoRoot,physical:true,maxWorktrees:4});
+  const preparedRoots = [];
+  const observation = {sourceSha:'a'.repeat(40),buildId:'build',evidenceLevel:'code-static',artifactDigests:['b'.repeat(64)]};
+  const first = new Orchestrator({
+    resourceManager,
+    prepareWorktreeRunner:async context=>{preparedRoots.push(context.worktreeRoot);return {ok:true};},
+    runner:async()=>observation,
+  });
+  const paused = await first.run({resourceKinds:['worktree'],repoRoot,stateRoot,pauseBeforeVerdict:true});
+  assert.equal(paused.state,'verdict');
+  assert.equal(preparedRoots.length,1);
+  let verdicts = 0;
+  const second = new Orchestrator({
+    resourceManager,
+    prepareWorktreeRunner:async context=>{preparedRoots.push(context.worktreeRoot);return {ok:true};},
+    runner:async()=>observation,
+    verifier:{run:async()=>++verdicts === 1
+      ? {verdict:'fail',errorCode:'NETWORK_CONTRACT_FAILED'}
+      : {verdict:'pass',signed:true,evidenceLevel:'code-static'}},
+  });
+  const resumed = await second.resume(paused.runId,{checkpoint:paused,resourceKinds:['worktree'],repoRoot,stateRoot});
+  assert.equal(resumed.finalized,true);
+  assert.equal(preparedRoots.length,2);
+  assert.notEqual(preparedRoots[0],preparedRoots[1]);
+});
+
 test('H5 runtime cannot receive a final verdict without clean context hard reload',async t=>{
   const resourceManager = resources(t);
   const verifier = {run:async()=>({verdict:'pass',signed:true,evidenceLevel:'h5-runtime'})};
