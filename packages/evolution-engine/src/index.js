@@ -1,6 +1,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const {taskFor} = require("./session-proposals");
 
 const CANDIDATE_STATES = ["proposed", "evaluated", "promoted", "rejected", "rolled-back", "pruned"];
 const hash = (value) => crypto.createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
@@ -57,7 +58,7 @@ class EvolutionEngine {
   #promoting = new Set();
 
   constructor({
-    frozenReplay, hiddenHoldout, mutationTest, budget = {}, stateRoot,
+    frozenReplay, hiddenHoldout, mutationTest, budget = {}, stateRoot, sessionScope,
     sampleCount = 3, promotionGate = {}, baselineMetrics = {}, disposeOwned,
   } = {}) {
     this.frozenReplay = frozenReplay;
@@ -71,7 +72,13 @@ class EvolutionEngine {
     this.budget = Object.freeze({ maxCandidates:100, maxCostDeltaPercent:15, maxLatencyDeltaPercent:15, epsilon:0, ...budget });
     this.stabilityTasks = [];
     this.stability = {};
-    this.archivePath = stateRoot && path.join(stateRoot, "evolution", "candidates.json");
+    if (sessionScope) {
+      const {repoId,productId} = sessionScope;
+      if (!/^[a-f0-9]{64}$/.test(repoId) || typeof productId !== "string" || !productId) throw failure("INVALID_SESSION_SCOPE");
+      this.sessionScope = Object.freeze({repoId,productId});
+    }
+    const filename = this.sessionScope ? `sessions-${hash(this.sessionScope)}.json` : "candidates.json";
+    this.archivePath = stateRoot && path.join(stateRoot, "evolution", filename);
     this.history = [];
     this.activeVersion = null;
     if (this.archivePath) this._readArchive();
@@ -79,7 +86,12 @@ class EvolutionEngine {
 
   _readArchive() {
     try {
+      if (this.sessionScope) {
+        const stat = fs.lstatSync(this.archivePath);
+        if (!stat.isFile() || stat.nlink !== 1) throw failure("UNSAFE_ARCHIVE");
+      }
       const state = JSON.parse(fs.readFileSync(this.archivePath, "utf8"));
+      if (this.sessionScope && hash(state.sessionScope) !== hash(this.sessionScope)) throw failure("INVALID_SESSION_SCOPE");
       if (state.version !== 1 || !Array.isArray(state.candidates) || !Array.isArray(state.history)) throw failure("INVALID_ARCHIVE");
       for (const candidate of state.candidates) {
         if (!candidate.candidateId || !CANDIDATE_STATES.includes(candidate.status) || !Array.isArray(candidate.evaluations)
@@ -98,7 +110,7 @@ class EvolutionEngine {
 
   _persist() {
     if (!this.archivePath) return;
-    const state = { version: 1, candidates: this.archive(), history: this.history, activeVersion: this.activeVersion,
+    const state = { version: 1, sessionScope:this.sessionScope, candidates: this.archive(), history: this.history, activeVersion: this.activeVersion,
       stabilityTasks:this.stabilityTasks,stability:this.stability };
     const temp = `${this.archivePath}.${crypto.randomUUID()}.tmp`;
     fs.mkdirSync(path.dirname(this.archivePath), { recursive: true, mode: 0o700 });
@@ -124,6 +136,13 @@ class EvolutionEngine {
 
   propose(input = {}) {
     if (this.#candidates.size >= this.budget.maxCandidates) throw failure("EVOLUTION_CANDIDATE_QUOTA_EXCEEDED");
+    const candidate = this._prepare(input);
+    this.#candidates.set(candidate.candidateId, candidate);
+    this._persist();
+    return structuredClone(candidate);
+  }
+
+  _prepare(input) {
     const candidateId = input.candidateId || id("candidate");
     if (this.#candidates.has(candidateId)) throw failure("EVOLUTION_CANDIDATE_EXISTS");
     const behavior = structuredClone(input.behavior || input.change || {});
@@ -141,9 +160,71 @@ class EvolutionEngine {
       risk: input.risk === "high" ? "high" : this._riskFor(behavior),
       evaluations: [],
     };
-    this.#candidates.set(candidateId, candidate);
-    this._persist();
-    return structuredClone(candidate);
+    return candidate;
+  }
+
+  proposeSessions(report,{plan=false,limit=20}={}) {
+    if (!this.sessionScope || report.repoId !== this.sessionScope.repoId || !Array.isArray(report.recommendations)) {
+      throw failure("INVALID_SESSION_SCOPE");
+    }
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw failure("INVALID_ARGUMENT");
+    const pending = new Map();
+    const skipped = {existing:0,invalid:0,protected:0,quota:0,deferred:0};
+    for (const group of report.recommendations) {
+      const task = taskFor(group,this.sessionScope.productId);
+      if (!task) { skipped.invalid++; continue; }
+      // A growing sample count or a different worktree must not reopen a
+      // rejected, promoted or rolled-back task for the same problem.
+      const candidateId = `rsi-${hash([this.sessionScope,task.signal])}`;
+      if (this.#candidates.has(candidateId) || pending.has(candidateId)) { skipped.existing++; continue; }
+      if (pending.size >= limit) { skipped.deferred++; continue; }
+      if (this.#candidates.size + pending.size >= this.budget.maxCandidates) { skipped.quota++; continue; }
+      try {
+        pending.set(candidateId,this._prepare({candidateId,source:"session-analysis",behavior:task.behavior}));
+      } catch (e) {
+        if (e.code !== "PROTECTED_EVOLUTION_TARGET") throw e;
+        skipped.protected++;
+      }
+    }
+    if (!plan && pending.size) {
+      for (const [key,value] of pending) this.#candidates.set(key,value);
+      try { this._persist(); }
+      catch (e) {
+        for (const key of pending.keys()) this.#candidates.delete(key);
+        throw e;
+      }
+    }
+    return {plan,created:plan ? 0 : pending.size,skipped,candidates:structuredClone([...pending.values()])};
+  }
+
+  recordExecution(report) {
+    const candidate = this.#candidates.get(report.candidateId);
+    if (!this.sessionScope || candidate?.source !== "session-analysis" || candidate.digest !== report.taskDigest ||
+        candidate.parentVersion !== this.activeVersion) throw failure("EVOLUTION_STALE_BASE");
+    if (candidate.behavior.patch || !["proposed","rejected","evaluated"].includes(candidate.status) ||
+        this.#evaluating.has(candidate.candidateId) || this.#promoting.has(candidate.candidateId)) {
+      throw failure("IMMUTABLE_EVOLUTION_VERSION");
+    }
+    const updated = structuredClone(candidate);
+    if (report.passed) {
+      if (report.evaluation?.passed !== true || report.patch?.base !== report.base ||
+          !/^[a-f0-9]{64}$/.test(report.patch?.digest) || !report.files?.length) {
+        throw failure("INVALID_PATCH_RECEIPT");
+      }
+      updated.behavior = structuredClone({...candidate.behavior,patch:report.patch,files:report.files});
+      updated.digest = hash(updated.behavior);
+      if (this._riskFor(updated.behavior) === "high") updated.risk = "high";
+      updated.metrics = structuredClone(report.evaluation.metrics);
+      updated.evaluations.push(structuredClone(report.evaluation));
+    }
+    updated.status = report.passed ? "evaluated" : "rejected";
+    (updated.executions ??= []).push(structuredClone(report));
+    // A stored execution report never grants live promotion authority.
+    this.#approved.delete(candidate.candidateId);
+    this.#candidates.set(candidate.candidateId,updated);
+    try { this._persist(); }
+    catch (e) { this.#candidates.set(candidate.candidateId,candidate); throw e; }
+    return structuredClone(updated);
   }
 
   _riskFor(behavior) {
@@ -390,4 +471,4 @@ class EvolutionEngine {
   archive() { return structuredClone([...this.#candidates.values()]); }
 }
 
-module.exports = { CANDIDATE_STATES, EvolutionEngine, hash, ...require("./corpus"), ...require("./github") };
+module.exports = { CANDIDATE_STATES, EvolutionEngine, hash, ...require("./corpus"), ...require("./github"), ...require("./session-analysis") };

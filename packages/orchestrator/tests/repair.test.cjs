@@ -42,6 +42,31 @@ test('applies a minimal repair in a private worktree, archives, releases and res
   assert.deepEqual(fs.readdirSync(path.join(config.repair.stateRoot,'repairs')),[`${paused.repairs[0].digest}.json`]);
   const done=await new Orchestrator({verifier:config.verifier}).resume(paused.runId,{checkpoint:paused});
   assert.equal(done.result.verdict.verdict,'pass');
+  assert.equal(done.events[done.repairs[0].iteration].failure.class,'SELECTOR_NOT_FOUND');
+  assert.deepEqual(done.repairs[0].files,['page.js']);
+});
+
+test('a retry after a resumed verdict builds on the patch that produced the capture',async t=>{
+  const config=setup(t);
+  const paused=await new Orchestrator(config).run({pauseBeforeVerdict:true});
+  assert.equal(paused.state,'verdict');
+  let calls=0;
+  const resumed = new Orchestrator({
+    ...config,
+    verifier:{run:()=>++calls===1 ? {errorCode:'VISUAL_REGRESSION'} : config.verifier.run()},
+    repair:{
+      ...config.repair,
+      propose:()=>({edits:[{path:'page.js',before:'right',after:'correct'}]}),
+      changedTests:ctx=>({ok:config.runPage(ctx.repoRoot)==='correct'}),
+    },
+    runner:ctx=>config.runPage(ctx.repoRoot)==='correct'
+      ? {sourceSha:'fixed',buildId:'second',evidenceLevel:'code-static',artifactDigests:['fresh']}
+      : {errorCode:'VISUAL_REGRESSION'},
+  });
+  const done=await resumed.resume(paused.runId,{checkpoint:paused});
+  assert.equal(done.result.verdict?.verdict,'pass',done.errorCode);
+  assert.deepEqual(done.repairs.map(r=>r.iteration),[0,1]);
+  assert.equal(config.runPage(config.repair.repoRoot),'wrong');
 });
 
 test('rejects overspend, unauthorized edits and failed regressions; preserves the source',async t=>{

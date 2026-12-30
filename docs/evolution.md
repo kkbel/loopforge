@@ -126,6 +126,42 @@ verify the repository, change, human approval and merge, returning
 `crossProjectHoldout:true`. Missing approval leaves the cycle pending review.
 No default callback publishes changes on the user's behalf.
 
+### Session-derived candidates
+
+`evolve propose` translates aggregated observations into scoped, data-only tasks.
+The CLI stores them in `stateRoot/evolution/sessions-<scope hash>.json` and
+serializes writers across worktrees. The original `candidates.json` archive
+is separate. Use the `repoId` and `productId` returned by `evolve status` in
+`result.sessionEvolution` to open the same archive with the SDK:
+
+```js
+const sessionScope = {repoId, productId};
+const engine = new EvolutionEngine({ ...operatorEvaluation, stateRoot, sessionScope });
+```
+
+For `evolve evaluate --candidate <rsi-id> --product-id web`, the operator module's
+`evaluation` object supplies the existing gates and budget, plus an async
+`measure(candidate)` callback. Return independently measured numeric `quality`,
+`cost`, `resource` and, when required, `latency` or `wallClockMs`. The CLI
+passes only these metrics into evaluation. Treat `behavior.operation` and
+`behavior.steps` as identifiers for operator-owned implementations, never as
+shell commands. Do not use a historical pass rate as the candidate's score.
+
+CLI evaluation cannot promote a candidate. An operator using the SDK must
+evaluate and promote in the same engine instance under exclusive writer
+ownership, with the same review requirements as manual candidates. `evolve
+rollback` selects only the active scoped candidate and restores its parent.
+
+`evolve execute --candidate <rsi-id>` uses an operator `improvements` map. Each
+operation must provide `{repoRoot,stateRoot,allowFiles,expectedFailure,probe,
+propose,checks,budget}`. `probe` reports `{ok:false,errorCode}` before the edit
+and `{ok:true}` after it. `propose` returns data-only exact edits. Checks and
+the evaluation callback receive an isolated `worktreeRoot`; they cannot select
+another repository. The executor calls `PatchWorkspace.check()` after every
+callback, closes the detached worktree without `--force`, and only then stores
+the patch receipt. If cleanup sees an unknown edit, the report contains a
+quarantine directory and no receipt is published.
+
 ### GitHub review for project changes
 
 Pin the destination, head branch, numeric repository ID, trusted human reviewer

@@ -82,6 +82,12 @@ test('doctor returns stable JSON and rejects an in-repository state root', async
 test('doctor creates usable external state and artifact roots', async () => {
   const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'loopforge-repo-'));
   await fs.mkdir(path.join(repo, '.git'));
+  await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({
+    name: 'fixture',
+    scripts: { build: 'node -e ok', test: 'node -e ok' },
+  }));
+  await fs.mkdir(path.join(repo, '.harness-rsi'));
+  await fs.writeFile(path.join(repo, '.harness-rsi', 'project.yaml'), 'schemaVersion: "0.1"\n');
   const state = await fs.mkdtemp(path.join(os.tmpdir(), 'loopforge-state-'));
   await fs.rm(state, { recursive: true, force: true });
   const result = await doctor({ repoRoot: repo, stateRoot: state });
@@ -90,6 +96,52 @@ test('doctor creates usable external state and artifact roots', async () => {
   assert.equal(result.checks.artifactWritable.ok, true);
   await fs.rm(repo, { recursive: true, force: true });
   await fs.rm(state, { recursive: true, force: true });
+});
+
+test('doctor exposes project adapter requirements separately from state health', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'loopforge-project-doctor-'));
+  await fs.mkdir(path.join(root, '.git'));
+  await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'composite', scripts: {} }));
+  await fs.mkdir(path.join(root, 'backend'));
+  await fs.writeFile(path.join(root, 'backend', 'package.json'), JSON.stringify({ name: 'backend', scripts: { build: 'make' } }));
+  const result = await doctor({
+    repoRoot: root,
+    stateRoot: path.join(root, '..', 'loopforge-project-doctor-state'),
+    artifactRoot: path.join(root, '..', 'loopforge-project-doctor-artifacts'),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.checks.project.ok, false);
+  assert.equal(result.checks.stateRoot.ok, true);
+  assert.equal(result.checks.stateWritable.ok, true);
+  assert.equal(result.checks.artifactWritable.ok, true);
+  assert.equal(result.checks.project.needsAdapter, true);
+  assert.equal(result.checks.project.warnings[0].code, 'PROJECT_ADAPTER_REQUIRED');
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+test('doctor reports the trusted preparation hook and missing runtime hook', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'loopforge-runner-doctor-'));
+  const runnerRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'loopforge-runner-config-'));
+  const runner = path.join(runnerRoot, 'runner.cjs');
+  await fs.writeFile(runner, 'exports.prepareWorktree = async () => ({ok:true});');
+  const previous = process.env.LOOPFORGE_RUNNER;
+  process.env.LOOPFORGE_RUNNER = runner;
+  try {
+    const result = await doctor({
+      repoRoot: root,
+      stateRoot: path.join(root, '..', 'loopforge-runner-doctor-state'),
+      artifactRoot: path.join(root, '..', 'loopforge-runner-doctor-artifacts'),
+    });
+    assert.equal(result.checks.project.runnerConfigured, true);
+    assert.equal(result.checks.project.hooks.prepareWorktree, true);
+    assert.equal(result.checks.project.hooks.run, false);
+    assert.equal(result.checks.project.warnings[0].code, 'PROJECT_RUNTIME_REQUIRED');
+  } finally {
+    if (previous === undefined) delete process.env.LOOPFORGE_RUNNER;
+    else process.env.LOOPFORGE_RUNNER = previous;
+    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(runnerRoot, { recursive: true, force: true });
+  }
 });
 
 test('all commands reject internal state, artifact and escaping run paths before writing', async t => {

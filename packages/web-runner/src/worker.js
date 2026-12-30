@@ -2,7 +2,7 @@
 // arbitrary JS, remote debugging listener or access to an existing profile.
 function extensionWorker({endpoint, origin, key}) {
   const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
-  let tab, target, events;
+  let tab, target, events, navigation;
   const send = (method,params={}) => chrome.debugger.sendCommand(target,method,params);
   const clear = () => { events={network:[],console:[],bridge:[],pageErrors:[]}; };
   const allowed = value => {
@@ -17,7 +17,10 @@ function extensionWorker({endpoint, origin, key}) {
   };
   chrome.debugger.onEvent.addListener((source,method,data)=>{
     if (source.tabId!==tab?.id || !events) return;
-    if (method==='Network.responseReceived' && ['XHR','Fetch'].includes(data.type)) {
+    if (method==='Network.responseReceived' && data.type==='Document' && navigation &&
+        data.frameId===navigation.frameId && data.response.url===navigation.href) {
+      events.network.push({url:navigation.path,status:data.response.status});
+    } else if (method==='Network.responseReceived' && ['XHR','Fetch'].includes(data.type)) {
       const url = new URL(data.response.url);
       if (allowed(url) && url.pathname.startsWith('/api/')) {
         events.network.push({url:url.pathname,status:data.response.status});
@@ -75,6 +78,12 @@ function extensionWorker({endpoint, origin, key}) {
       };
       const previous=reload ? await currentDocument() : null;
       if (reload && !previous) throw Error('RUNTIME_NOT_READY');
+      navigation=undefined;
+      if (step.includeDocument===true) {
+        if (url.search || url.hash.includes('?')) throw Error('ENV_SAFETY_BLOCKED');
+        const {frameTree}=await send('Page.getFrameTree');
+        navigation={frameId:frameTree.frame.id,href:url.origin+url.pathname,path:url.pathname};
+      }
       clear();
       if (reload) await chrome.tabs.reload(tab.id,{bypassCache:true});
       else await chrome.tabs.update(tab.id,{url:url.href});
@@ -93,7 +102,7 @@ function extensionWorker({endpoint, origin, key}) {
     if (step.action==='events') return events;
     if (!['click','fill','wait','capture'].includes(step.action) ||
         !(step.text || step.selector)) throw Error('UNSUPPORTED_ACTION');
-    const [{result}]=await chrome.scripting.executeScript({target,func:interact,args:[origin,step]});
+    const [{result,documentId}]=await chrome.scripting.executeScript({target,func:interact,args:[origin,step]});
     if (result?.blocked) throw Error('ENV_SAFETY_BLOCKED');
     if (!result?.ok || step.action!=='capture') return result || {ok:false};
     const url=await verify();
@@ -102,7 +111,11 @@ function extensionWorker({endpoint, origin, key}) {
     const count=nodes.filter(node=>!node.ignored && node.name?.value===step.text).length;
     const {data}=await send('Page.captureScreenshot',{format:'png'});
     if ((await verify()).href!==url.href) throw Error('RUNTIME_NOT_READY');
-    return {...events,url:url.href,dom:{marker:step.text,count:result.count},
+    if (navigation) {
+      const [frame]=await chrome.scripting.executeScript({target,func:()=>true});
+      if (!documentId || frame.documentId!==documentId) throw Error('RUNTIME_NOT_READY');
+    }
+    return {...events,...(navigation && {documentId}),url:url.href,dom:{marker:step.text,count:result.count},
       accessibility:{marker:step.text,count},screenshot:data,ok:true};
   }
   async function start() {

@@ -28,12 +28,13 @@ function failed(value) {
     ['unavailable','failed','fail'].includes(value.status) || ['fail','unavailable'].includes(value.verdict);
 }
 class Orchestrator {
-  constructor({resourceManager,runner,verifier,cleanContextRunner,checkpoint,maxIterations = 3,repair,budget} = {}) {
+  constructor({resourceManager,runner,verifier,cleanContextRunner,prepareWorktreeRunner,checkpoint,maxIterations = 3,repair,budget} = {}) {
     if (!Number.isSafeInteger(maxIterations) || maxIterations < 1 || maxIterations > 100) throw new Error('INVALID_BUDGET');
     this.resourceManager = resourceManager;
     this.runner = runner;
     this.verifier = verifier;
     this.cleanContextRunner = cleanContextRunner;
+    this.prepareWorktreeRunner = prepareWorktreeRunner;
     this.repair = repair;
     this.limits = limits(budget);
     this.save = checkpoint || (async () => {});
@@ -72,7 +73,7 @@ class Orchestrator {
     if (![run.usage.tokens,run.usage.patchBytes,run.usage.durationMs].every(v=>Number.isSafeInteger(v) && v >= 0)
       || !Array.isArray(run.repairs)) throw new Error('INVALID_CHECKPOINT');
     const start = Date.now();
-    let lease, candidate, verified;
+    let lease, candidate, verified, completeObservation;
     // Keep failed captures for diagnosis. Successful runs bind only the
     // observation actually submitted to the verifier (including on resume).
     const diagnostics = new Set(digests(run.pending));
@@ -85,20 +86,62 @@ class Orchestrator {
       catch (cause) { await this.resourceManager.release(lease.leaseId); throw cause; }
     }
     try {
+      completeObservation = await input.observeWorktree?.(run,lease?.allocations?.worktree);
       const clock = deadline(input.signal,run.budget.maxDurationMs-run.usage.durationMs);
       charge(run);
       if (kinds.length && !this.resourceManager) throw {code:'RESOURCES_NOT_CONFIGURED'};
-      if (run.repairs.length && run.state !== 'verdict') {
-        candidate = new RepairWorkspace(this.repair,run.repairs[0].base);
-        candidate.restore(run.repairs);
-      }
+      const baseContext = {
+        runId:id, taskId:run.taskId, repoId:identity.repoId, worktreeId:identity.worktreeId,
+        productId:identity.productId, scenario:run.scenario ?? input.scenario, iteration:run.iteration,
+        signal:clock.signal, allocations:lease?.allocations,
+        worktreeRoot:lease?.allocations?.worktree,
+        repoRoot:lease?.allocations?.worktree ?? input.repoRoot,
+        stateRoot:input.stateRoot, artifactRoot:input.artifactRoot,
+        env: {
+          LOOPFORGE_STATE_ROOT: input.stateRoot,
+          LOOPFORGE_ARTIFACT_ROOT: input.artifactRoot,
+          HARNESS_RUN_ID: id,
+          HARNESS_WORKTREE_ID: identity.worktreeId,
+        },
+      };
+      const preparationIdentity = {
+        leaseId: lease?.leaseId ?? null,
+        worktreeRoot: baseContext.worktreeRoot ?? baseContext.repoRoot ?? null,
+      };
+      let preparedLease = run.prepared?.ok === true
+        && (run.prepared.leaseId ?? null) === preparationIdentity.leaseId
+        && (run.prepared.worktreeRoot ?? null) === preparationIdentity.worktreeRoot;
+      // Verdict-only resumes need no checkout unless verification requests a retry.
+      // In that case the next patch must build on the captured candidate.
+      const ensureCandidate = () => {
+        if (candidate) return candidate;
+        candidate = new RepairWorkspace(this.repair,run.repairs[0]?.base);
+        if (run.repairs.length) candidate.restore(run.repairs);
+        return candidate;
+      };
+      if (run.repairs.length && run.state !== 'verdict') ensureCandidate();
       while (run.iteration < budget) {
         const iteration = run.iteration;
+        if (!preparedLease && run.state !== 'verdict' && typeof this.prepareWorktreeRunner === 'function') {
+          const prepared = await clock.call(() => this.prepareWorktreeRunner({
+            ...baseContext, iteration, phase:'prepare-worktree',
+          }));
+          if (prepared?.ok !== true || failed(prepared)) {
+            throw {code:prepared?.errorCode || prepared?.code || 'WORKTREE_PREPARE_FAILED',
+              status:prepared?.status,verdict:prepared?.verdict};
+          }
+          preparedLease = true;
+          run.prepared = {
+            ok: true,
+            at: new Date().toISOString(),
+            leaseId: preparationIdentity.leaseId,
+            worktreeRoot: preparationIdentity.worktreeRoot,
+          };
+          await this.save(run);
+        }
         let failure;
-        const context = {runId:id,taskId:run.taskId,repoId:identity.repoId,worktreeId:identity.worktreeId,
-          productId:identity.productId,scenario:run.scenario ?? input.scenario,iteration,
-          signal:clock.signal,allocations:lease?.allocations,
-          ...(candidate && {repoRoot:candidate.repoRoot})};
+        const attempt = {...baseContext,iteration};
+        const context = candidate ? candidate.context(attempt) : attempt;
         try {
           input.signal?.throwIfAborted();
           if (run.state !== 'verdict') {
@@ -139,7 +182,7 @@ class Orchestrator {
               }
               candidate?.check();
             }
-            if (typeof this.verifier?.run !== 'function') throw {code:'VERIFIER_NOT_CONFIGURED'};
+            if (!input.pauseBeforeVerdict && typeof this.verifier?.run !== 'function') throw {code:'VERIFIER_NOT_CONFIGURED'};
             run.pending = binding(observation);
             run.state = 'verdict';
             await this.save(run);
@@ -167,8 +210,7 @@ class Orchestrator {
         if (!failure.retryable || breaker || iteration + 1 >= budget) return this.finalize(id,{failure,blocked:true,
           stopReason:!failure.retryable ? failure.class : breaker ? 'REPEATED_FAILURE' : 'ITERATION_BUDGET_EXCEEDED'});
         if (this.repair) {
-          candidate ??= new RepairWorkspace(this.repair);
-          await candidate.repair(run,{...context,failure:structuredClone(failure)},clock);
+          await ensureCandidate().repair(run,{...context,failure:structuredClone(failure)},clock);
         }
         run.iteration++;
         run.state = 'retry';
@@ -186,6 +228,7 @@ class Orchestrator {
       }
       try {
         // Publish the checkpoint before allowing a competing resume or finalize.
+        await completeObservation?.();
         await this.save(run);
       } finally {
         if (lease) {
@@ -218,4 +261,4 @@ class Orchestrator {
     return run;
   }
 }
-module.exports = { FAILURE_CLASSES, classifyFailure, Orchestrator };
+module.exports = { FAILURE_CLASSES, classifyFailure, Orchestrator, ...require('./improvement') };

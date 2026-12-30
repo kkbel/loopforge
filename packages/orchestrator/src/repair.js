@@ -58,8 +58,10 @@ function git(root, ...args) {
   // The private worktree prefix can push otherwise valid files past MAX_PATH.
   // Set this per invocation, including restore and removal, not in user config.
   const platform = process.platform === 'win32' ? ['-c','core.longpaths=true'] : [];
-  const result = execFileSync('git', ['-c','core.hooksPath=','-c','core.autocrlf=false',...platform,...args], {
-    cwd: root, encoding:'utf8', timeout:30000, windowsHide:true, stdio:['ignore','pipe','pipe'],
+  const env = {...process.env,GIT_TERMINAL_PROMPT:'0'};
+  for (const key of ['GIT_DIR','GIT_INDEX_FILE','GIT_WORK_TREE','GIT_COMMON_DIR']) delete env[key];
+  const result = execFileSync('git', ['-c','core.hooksPath=','-c','core.fsmonitor=false','-c','core.autocrlf=false',...platform,...args], {
+    cwd: root, env, encoding:'utf8', timeout:30000, windowsHide:true, stdio:['ignore','pipe','pipe'],
   });
   return result.trimEnd();
 }
@@ -78,10 +80,9 @@ function privateDirectory(dir) {
 
 // A plan contains data only. The candidate cannot supply a command, a cwd,
 // a shell patch or verifier paths. The operator pins exact source files.
-class RepairWorkspace {
+class PatchWorkspace {
   constructor(operator, base) {
-    if (!operator?.repoRoot || !operator.stateRoot || !operator.allowFiles?.length
-      || !['propose','changedTests','h5Smoke','neighborSmoke'].every(k => typeof operator[k] === 'function')) {
+    if (!operator?.repoRoot || !operator.stateRoot || !Array.isArray(operator.allowFiles) || !operator.allowFiles.length) {
       stop('REPAIR_NOT_CONFIGURED');
     }
     this.operator = operator;
@@ -129,6 +130,62 @@ class RepairWorkspace {
     }
   }
 
+  stage(run,plan) {
+    if (!Array.isArray(plan?.edits) || !plan.edits.length) stop('REPAIR_NOT_AVAILABLE');
+    const edits = plan.edits.map(({path,before,after})=>({path,before,after}));
+    const raw = JSON.stringify({base:this.base,edits});
+    const digest = sha(raw);
+    charge(run,plan.tokens,Buffer.byteLength(raw));
+    this.apply(edits);
+    return {raw,digest,files:[...new Set(edits.map(edit=>edit.path))]};
+  }
+
+  store({raw,digest}) {
+    const file = path.join(this.archive,`${digest}.json`);
+    try { fs.writeFileSync(file,raw,{mode:0o600,flag:'wx'}); }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.nlink !== 1 || sha(fs.readFileSync(file)) !== digest) stop('INVALID_PATCH_RECEIPT');
+    }
+  }
+
+  check() {
+    if (git(this.repoRoot,'rev-parse','HEAD') !== this.base || git(this.repoRoot,'diff','--cached','--name-only')) stop('CANDIDATE_CHANGED');
+    for (const [name,digest] of this.modified) {
+      if (sha(fs.readFileSync(this.file(name))) !== digest) stop('CANDIDATE_CHANGED');
+    }
+    // Ignored build outputs are expected side effects of candidate checks.
+    // Tracked changes and unauthorized untracked files remain failures.
+    const dirty = git(this.repoRoot,'status','--porcelain','-z').split('\0').filter(Boolean);
+    if (dirty.some(row => !row.startsWith(' M ') || !this.modified.has(row.slice(3)))) stop('CANDIDATE_CHANGED');
+    return dirty.length;
+  }
+
+  close() {
+    this.check();
+    if (this.modified.size) git(this.repoRoot,'restore','--worktree','--',...this.modified.keys());
+    // No --force: preserve foreign edits, locks, submodules and unknown paths.
+    git(this.source,'worktree','remove',this.repoRoot);
+  }
+}
+
+class RepairWorkspace extends PatchWorkspace {
+  constructor(operator,base) {
+    if (!['propose','changedTests','h5Smoke','neighborSmoke'].every(k=>typeof operator?.[k] === 'function')) {
+      stop('REPAIR_NOT_CONFIGURED');
+    }
+    super(operator,base);
+  }
+
+  context(ctx) {
+    // Point all checkout selectors at the patch without changing the lease
+    // used for observation and release.
+    const allocations = ctx.allocations?.worktree
+      ? {...ctx.allocations,worktree:this.repoRoot} : ctx.allocations;
+    return {...ctx,allocations,repoRoot:this.repoRoot,worktreeRoot:this.repoRoot};
+  }
+
   restore(receipts) {
     for (const {digest,checks} of receipts) {
       if (!/^[a-f0-9]{64}$/.test(digest) || !Array.isArray(checks) ||
@@ -142,20 +199,10 @@ class RepairWorkspace {
   }
 
   async repair(run,ctx,clock) {
-    const invoke = key => clock.call(()=>this.operator[key]({...ctx,repoRoot:this.repoRoot,signal:clock.signal}));
-    const plan = await invoke('propose');
-    if (!plan?.edits?.length) stop('REPAIR_NOT_AVAILABLE');
-    const edits = plan.edits.map(({path,before,after})=>({path,before,after}));
-    const raw = JSON.stringify({base:this.base,edits});
-    const digest = sha(raw);
-    charge(run,plan.tokens,Buffer.byteLength(raw));
-    this.apply(edits);
-    const file = path.join(this.archive,`${digest}.json`);
-    try { fs.writeFileSync(file,raw,{mode:0o600,flag:'wx'}); }
-    catch (error) {
-      if (error.code !== 'EEXIST' || sha(fs.readFileSync(file)) !== digest) stop('INVALID_PATCH_RECEIPT');
-    }
-    const receipt = {digest,base:this.base,checks:[]};
+    const invoke = key => clock.call(()=>this.operator[key](this.context({...ctx,signal:clock.signal})));
+    const patch = this.stage(run,await invoke('propose'));
+    this.store(patch);
+    const receipt = {digest:patch.digest,base:this.base,iteration:ctx.iteration,files:patch.files,checks:[]};
     run.repairs.push(receipt);
     for (const key of ['changedTests','h5Smoke','neighborSmoke']) {
       const result = await invoke(key);
@@ -165,21 +212,5 @@ class RepairWorkspace {
     }
     this.check();
   }
-
-  check() {
-    if (git(this.repoRoot,'rev-parse','HEAD') !== this.base || git(this.repoRoot,'diff','--cached','--name-only')) stop('CANDIDATE_CHANGED');
-    for (const [name,digest] of this.modified) {
-      if (sha(fs.readFileSync(this.file(name))) !== digest) stop('CANDIDATE_CHANGED');
-    }
-    const dirty = git(this.repoRoot,'status','--porcelain','--ignored','-z').split('\0').filter(Boolean);
-    if (dirty.some(row => !row.startsWith(' M ') || !this.modified.has(row.slice(3)))) stop('CANDIDATE_CHANGED');
-  }
-
-  close() {
-    this.check();
-    if (this.modified.size) git(this.repoRoot,'restore','--worktree','--',...this.modified.keys());
-    // No --force: preserve foreign edits, locks, submodules and unknown paths.
-    git(this.source,'worktree','remove',this.repoRoot);
-  }
 }
-module.exports = { limits, deadline, charge, RepairWorkspace };
+module.exports = { limits, deadline, charge, RepairWorkspace, PatchWorkspace };

@@ -22,6 +22,11 @@ Loopforge 是一个开源的开发与验收 harness。它负责管理运行状�
 | 能力 | 说明 |
 | --- | --- |
 | 运行编排 | 通过 `bootstrap`、`run`、`resume`、`loop` 和 `finalize` 管理可恢复的任务运行。 |
+| 开发会话 | `session list` 跨 worktree 查询代码变化、失败轮次、修复文件与复验结果。[使用说明](docs/development-sessions.md) |
+| RSI 分析 | `session analyze` 按场景识别重复失败、修复后仍然失败的补丁和高频变更模块，并列出可复核的运行 ID。[分析规则](docs/development-sessions.md#分析失败修复和模块变更) |
+| 改进候选 | `evolve propose --plan` 预览候选；`evolve auto on` 在会话结束时按仓库和产品生成带证据、步骤与验收条件的任务。[操作说明](docs/development-sessions.md#生成改进候选) |
+| 改进执行 | `evolve execute --plan` 检查执行策略；`evolve execute --candidate <id>` 在隔离 worktree 中复现、修改、回归并归档补丁。 |
+| Codex 自动采集 | `codex install --scope user` 为指定仓库及关联 worktree 接入请求开始、结束和中断事件。需在 Codex 中审核钩子。 |
 | 工作树与资源隔离 | 为项目、产品和运行分配独立的 worktree、端口、会话与证据目录，结束时回收租约。 |
 | MCP 客户端接入 | 生成受管配置，并通过 stdio 启动 MCP server；支持分页读取和请求幂等。 |
 | H5 验证 | 连接受信浏览器扩展、会话提供方和测试 fixture，检查页面、网络、console、bridge、DOM、可访问标记与截图。 |
@@ -184,6 +189,7 @@ packages/
 - [会话和测试数据](docs/session.md) · [数据复位](docs/seeding.md)
 - [微信小程序原生运行方](docs/mini-program.md)
 - [MCP 传输与工具](docs/mcp.md)
+- [项目适配器](docs/project-adapters.md)
 - [资源生命周期](docs/resource-lifecycle.md)
 - [隔离验证器](docs/verifier-isolation.md)
 - [修复与晋级](docs/evolution.md)

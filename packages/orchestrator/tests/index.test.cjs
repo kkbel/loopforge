@@ -47,6 +47,130 @@ test('bounded retry requires explicit async verifier and releases lease',async t
   assert.equal((await resourceManager.get(result.leaseId)).state,'idle');
 });
 
+test('prepareWorktree runs before the first attempt and receives external paths',async t=>{
+  const resourceManager = resources(t);
+  const calls = [];
+  const verifier = {run:async()=>({verdict:'pass',signed:true,evidenceLevel:'code-static'})};
+  const result = await new Orchestrator({
+    resourceManager,
+    prepareWorktreeRunner:async context=>{
+      calls.push({phase:context.phase,repoRoot:context.repoRoot,stateRoot:context.stateRoot,artifactRoot:context.artifactRoot});
+      return {ok:true};
+    },
+    runner:async context=>{
+      calls.push({phase:'run',repoRoot:context.repoRoot,stateRoot:context.stateRoot,artifactRoot:context.artifactRoot});
+      return {sourceSha:'s',buildId:'b',evidenceLevel:'code-static',artifactDigests:['a'.repeat(64)]};
+    },
+    verifier,
+  }).run({
+    resourceKinds:[],
+    repoRoot:'/tmp/project',
+    stateRoot:'/tmp/loopforge-state',
+    artifactRoot:'/tmp/loopforge-artifacts',
+  });
+  assert.equal(result.finalized,true);
+  assert.deepEqual(calls.map(item=>item.phase),['prepare-worktree','run']);
+  assert.equal(calls[0].stateRoot,'/tmp/loopforge-state');
+  assert.equal(calls[0].artifactRoot,'/tmp/loopforge-artifacts');
+});
+
+test('preparation must explicitly succeed before starting a runtime',async()=>{
+  for (const [prepared,expected] of [
+    [{status:'unavailable',errorCode:'TOOL_MISSING'},'TOOL_MISSING'],
+    [{ok:true,errorCode:'INSTALL_FAILED'},'INSTALL_FAILED'],
+    [{},'WORKTREE_PREPARE_FAILED'],
+  ]) {
+    let called = false;
+    const run = await new Orchestrator({
+      prepareWorktreeRunner:()=>prepared,
+      runner:()=>{called=true;},
+    }).run();
+    assert.equal(called,false);
+    assert.equal(run.errorCode,expected);
+    if (prepared.status==='unavailable') assert.equal(run.state,'stop_with_unavailable');
+  }
+});
+
+test('capture may pause without a verifier, but resume needs one and never prepares again',async()=>{
+  let prepared = 0;
+  const observation = {sourceSha:'a'.repeat(40),buildId:'build',evidenceLevel:'code-static',artifactDigests:['b'.repeat(64)]};
+  const engine = new Orchestrator({
+    prepareWorktreeRunner:async()=>{prepared++;return {ok:true};},
+    runner:async()=>observation,
+  });
+  const paused = await engine.run({pauseBeforeVerdict:true});
+  assert.equal(paused.finalized,false);
+  assert.deepEqual(paused.pending,observation);
+  const result = await engine.resume(paused.runId);
+  assert.equal(result.errorCode,'VERIFIER_NOT_CONFIGURED');
+  assert.equal(prepared,1);
+});
+
+test('a resumed verdict retry reuses the prepared worktree lease',async()=>{
+  let prepared = 0;
+  let attempts = 0;
+  const observation = {sourceSha:'a'.repeat(40),buildId:'build',evidenceLevel:'code-static',artifactDigests:['b'.repeat(64)]};
+  const first = new Orchestrator({
+    prepareWorktreeRunner:async()=>{prepared++;return {ok:true};},
+    runner:async()=>observation,
+  });
+  const paused = await first.run({pauseBeforeVerdict:true});
+  const second = new Orchestrator({
+    prepareWorktreeRunner:async()=>{prepared++;return {ok:true};},
+    runner:async()=>observation,
+    verifier:{run:async()=>++attempts === 1
+      ? {verdict:'fail',errorCode:'NETWORK_CONTRACT_FAILED'}
+      : {verdict:'pass',signed:true,evidenceLevel:'code-static'}},
+  });
+  const result = await second.resume(paused.runId,{checkpoint:paused});
+  assert.equal(result.finalized,true);
+  assert.equal(prepared,1);
+  assert.deepEqual(result.events.map(event=>event.verdict),['fail','pass']);
+});
+
+test('a paused physical lease prepares the newly allocated worktree before retry',async t=>{
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'lf-physical-resume-'));
+  const repoRoot = path.join(root,'repo');
+  const stateRoot = path.join(root,'state');
+  t.after(()=>{
+    try {
+      require('node:child_process').execFileSync('git',['worktree','prune'],{cwd:repoRoot,stdio:'ignore'});
+    } catch {}
+    fs.rmSync(root,{recursive:true,force:true});
+  });
+  fs.mkdirSync(repoRoot);
+  fs.mkdirSync(stateRoot);
+  const git = (...args)=>require('node:child_process').execFileSync('git',args,{cwd:repoRoot,stdio:'pipe'});
+  git('init','-q');
+  fs.writeFileSync(path.join(repoRoot,'page.js'),'module.exports = "ready";\n');
+  git('add','page.js');
+  git('-c','user.name=tests','-c','user.email=fixture@example.invalid','commit','-qm','fixture');
+  const resourceManager = new ResourceManager({stateRoot,repositoryRoot:repoRoot,physical:true,maxWorktrees:4});
+  const preparedRoots = [];
+  const observation = {sourceSha:'a'.repeat(40),buildId:'build',evidenceLevel:'code-static',artifactDigests:['b'.repeat(64)]};
+  const first = new Orchestrator({
+    resourceManager,
+    prepareWorktreeRunner:async context=>{preparedRoots.push(context.worktreeRoot);return {ok:true};},
+    runner:async()=>observation,
+  });
+  const paused = await first.run({resourceKinds:['worktree'],repoRoot,stateRoot,pauseBeforeVerdict:true});
+  assert.equal(paused.state,'verdict');
+  assert.equal(preparedRoots.length,1);
+  let verdicts = 0;
+  const second = new Orchestrator({
+    resourceManager,
+    prepareWorktreeRunner:async context=>{preparedRoots.push(context.worktreeRoot);return {ok:true};},
+    runner:async()=>observation,
+    verifier:{run:async()=>++verdicts === 1
+      ? {verdict:'fail',errorCode:'NETWORK_CONTRACT_FAILED'}
+      : {verdict:'pass',signed:true,evidenceLevel:'code-static'}},
+  });
+  const resumed = await second.resume(paused.runId,{checkpoint:paused,resourceKinds:['worktree'],repoRoot,stateRoot});
+  assert.equal(resumed.finalized,true);
+  assert.equal(preparedRoots.length,2);
+  assert.notEqual(preparedRoots[0],preparedRoots[1]);
+});
+
 test('H5 runtime cannot receive a final verdict without clean context hard reload',async t=>{
   const resourceManager = resources(t);
   const verifier = {run:async()=>({verdict:'pass',signed:true,evidenceLevel:'h5-runtime'})};

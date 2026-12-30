@@ -65,4 +65,4 @@ class DeterministicWebRunner {
   }
 }
 
-module.exports = { DeterministicWebRunner, InMemoryWebAdapter, WebRunnerError, createIntent, createAction, createAssertion, checkAssertion, ...require('./extension'), ...require('./spec'), ...require('./chrome') };
+module.exports = { DeterministicWebRunner, InMemoryWebAdapter, WebRunnerError, createIntent, createAction, createAssertion, checkAssertion, ...require('./extension'), ...require('./spec'), ...require('./chrome'), ...require('./chrome-suite') };

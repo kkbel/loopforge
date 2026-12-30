@@ -7,10 +7,13 @@ const mcp = require('@loopforge/mcp-server');
 const { ResourceManager, gitWorktreeIdentity } = require('@loopforge/resource-manager');
 const { Orchestrator, classifyFailure } = require('@loopforge/orchestrator');
 const { Verifier, LivePolicyVerifier, sha256 } = require('@loopforge/verifier');
-const { EvolutionEngine } = require('@loopforge/evolution-engine');
+const { analyzeSessions } = require('@loopforge/evolution-engine');
+const { evolve,afterSession } = require('./evolve');
 const { miniGate, validateBuilds } = require('./compile-gate');
 const fs = require('node:fs/promises');
 const state = require('./state');
+const sessions = require('./session');
+const codex = require('./codex');
 const { resolvePaths, checkPaths, ensureLayout, runPath, writeRun, readRun, appendJournal, listRuns, environmentSafety, error } = state;
 const VERSION = require('../package.json').version;
 
@@ -20,11 +23,48 @@ async function doctor(options = {}) {
   const safety = environmentSafety(options);
   if (!safety.ok) errors.push(safety.errorCode);
   try { await ensureLayout(paths); } catch (e) { errors.push(e.code || 'STATE_ROOT_UNAVAILABLE'); }
-  const ok = errors.length === 0;
+  let projectCheck;
+  try {
+    const projectDoctor = project.doctor(paths.repoRoot);
+    let configuredRunner = {};
+    let runnerError;
+    try {
+      configuredRunner = operatorModule(paths);
+    } catch (error) {
+      runnerError = { code: error.code || 'INVALID_RUNNER_PATH', message: error.message };
+    }
+    const hasPrepareWorktree = typeof configuredRunner.prepareWorktree === 'function';
+    const hasRun = typeof configuredRunner.run === 'function';
+    const warnings = [...projectDoctor.warnings];
+    if (projectDoctor.project.needsAdapter && hasPrepareWorktree) {
+      const index = warnings.findIndex(item => item.code === 'PROJECT_ADAPTER_REQUIRED');
+      if (index >= 0) warnings.splice(index, 1);
+      if (!hasRun) warnings.push({
+        code: 'PROJECT_RUNTIME_REQUIRED',
+        message: 'Trusted worktree preparation is configured; add run() before starting RSI runs.',
+      });
+    }
+    projectCheck = {
+      ok: projectDoctor.errors.length === 0 && !runnerError,
+      layout: projectDoctor.project.layout,
+      adapter: projectDoctor.project.adapter,
+      needsAdapter: projectDoctor.project.needsAdapter,
+      configPath: projectDoctor.project.configPath,
+      runnerConfigured: Boolean(process.env.LOOPFORGE_RUNNER),
+      hooks: { prepareWorktree: hasPrepareWorktree, run: hasRun },
+      warnings,
+      errors: [...projectDoctor.errors, ...(runnerError ? [runnerError] : [])],
+    };
+  } catch (e) {
+    projectCheck = { ok: false, errors: [{ code: e.code || 'PROJECT_DETECT_FAILED', message: e.message }] };
+  }
+  const stateOk = errors.length === 0;
+  const ok = stateOk && projectCheck?.ok === true;
   const external = !errors.includes('STATE_ROOT_INSIDE_REPOSITORY');
   const checks = {
-    repository: { ok: true, root: paths.repoRoot }, stateRoot: { ok, path: paths.stateRoot, external },
-    stateWritable: { ok }, artifactWritable: { ok }, journal: { ok, path: paths.journalPath },
+    repository: { ok: true, root: paths.repoRoot }, stateRoot: { ok: stateOk, path: paths.stateRoot, external },
+    stateWritable: { ok: stateOk }, artifactWritable: { ok: stateOk }, journal: { ok: stateOk, path: paths.journalPath },
+    project: projectCheck,
   };
   return { schemaVersion:'1.0', command:'doctor', ok, version:VERSION, node:process.versions.node, paths, checks, errors };
 }
@@ -46,6 +86,7 @@ async function bootstrap(paths, options) {
     productId:options.productId || 'default',
     repoRoot:state.canonical(paths.repoRoot), state:'prepare', iteration:0, events:[], evidenceLevel:'code-static',
     createdAt:new Date().toISOString(), finalized:false };
+  run.session = await sessions.start(await namespace(paths,run.productId),runId,options);
   await writeRun(paths, run, true);
   await appendJournal(paths, { event:'bootstrap', runId });
   return run;
@@ -194,9 +235,15 @@ async function execute(command,paths,options) {
   const verifier = verifierForRun(paths,checkpoint);
   const adapter = operatorModule(paths);
   const runner = typeof adapter.run === 'function' ? async context => {
-    const request={...context,repoRoot:context.repoRoot ?? paths.repoRoot,artifactRoot:paths.artifactRoot,
+    const request={...context,repoRoot:context.worktreeRoot ?? context.repoRoot ?? paths.repoRoot,
+      stateRoot:paths.stateRoot,artifactRoot:paths.artifactRoot,
       productId:checkpoint.productId || options.productId || 'default',
-      env:{HARNESS_RUN_ID:context.runId,HARNESS_WORKTREE_ID:context.worktreeId}};
+      env:{
+        LOOPFORGE_STATE_ROOT:paths.stateRoot,
+        LOOPFORGE_ARTIFACT_ROOT:paths.artifactRoot,
+        HARNESS_RUN_ID:context.runId,
+        HARNESS_WORKTREE_ID:context.worktreeId,
+      }};
     const result=await adapter.run(request);
     if (result && !result.errorCode && result.ok!==false) {
       const builds=await miniGate(adapter,request,result);
@@ -204,13 +251,33 @@ async function execute(command,paths,options) {
     }
     return result;
   } : undefined;
+  const prepareWorktreeRunner = typeof adapter.prepareWorktree === 'function'
+    ? context => adapter.prepareWorktree({
+      ...context,
+      repoRoot:context.worktreeRoot ?? context.repoRoot ?? paths.repoRoot,
+      stateRoot:paths.stateRoot,
+      artifactRoot:paths.artifactRoot,
+      env:{
+        LOOPFORGE_STATE_ROOT:paths.stateRoot,
+        LOOPFORGE_ARTIFACT_ROOT:paths.artifactRoot,
+        HARNESS_RUN_ID:context.runId,
+        HARNESS_WORKTREE_ID:context.worktreeId,
+      },
+    })
+    : undefined;
   const cleanContextRunner = typeof adapter.cleanContext === 'function'
-    ? context => adapter.cleanContext({...context,repoRoot:context.repoRoot ?? paths.repoRoot,artifactRoot:paths.artifactRoot,
-      env:{HARNESS_RUN_ID:context.runId,HARNESS_WORKTREE_ID:context.worktreeId}})
+    ? context => adapter.cleanContext({...context,repoRoot:context.worktreeRoot ?? context.repoRoot ?? paths.repoRoot,
+      stateRoot:paths.stateRoot,artifactRoot:paths.artifactRoot,
+      env:{
+        LOOPFORGE_STATE_ROOT:paths.stateRoot,
+        LOOPFORGE_ARTIFACT_ROOT:paths.artifactRoot,
+        HARNESS_RUN_ID:context.runId,
+        HARNESS_WORKTREE_ID:context.worktreeId,
+      }})
     : undefined;
   const manager = resources(paths,adapter);
   const orchestrator = new Orchestrator({
-    runner, cleanContextRunner, verifier, resourceManager:manager, maxIterations, repair:adapter.repair,budget:adapter.budget,
+    runner, prepareWorktreeRunner, cleanContextRunner, verifier, resourceManager:manager, maxIterations, repair:adapter.repair,budget:adapter.budget,
     checkpoint:async run => {
       await writeRun(paths,run);
       await appendJournal(paths,{event:run.state,runId:run.runId,iteration:run.iteration,finalized:run.finalized});
@@ -218,9 +285,25 @@ async function execute(command,paths,options) {
   });
   const productId = checkpoint.productId || options.productId || 'default';
   const {repoId,worktreeId} = await namespace(paths,productId);
+  if (checkpoint.session && (checkpoint.session.repoId !== repoId || checkpoint.session.worktreeId !== worktreeId)) {
+    throw error('WORKTREE_MISMATCH');
+  }
+  const verdictOnly = checkpoint.state === 'verdict' && checkpoint.iteration + 1 >= checkpoint.maxIterations;
   const input = {
     checkpoint, runId:checkpoint.runId, repoId, productId, worktreeId, signal:options.signal,
-    resourceKinds:adapter.resourceKinds?.length ? adapter.resourceKinds : ['port'], pauseBeforeVerdict:options.pauseBeforeVerdict,
+    observeWorktree:async (run,root) => {
+      const complete = await sessions.observe(run,root);
+      return async () => {
+        await complete?.();
+        if (!verdictOnly || !run.session?.changes) await sessions.finish(run);
+        else if (run.finalized) delete run.session.baseline;
+      };
+    },
+    // A verdict consumes only frozen evidence. Keep the run lock, but don't
+    // allocate another checkout or session when resuming just verification.
+    resourceKinds:!verdictOnly && adapter.resourceKinds?.length ? adapter.resourceKinds : ['port'],
+    pauseBeforeVerdict:options.pauseBeforeVerdict,
+    repoRoot:paths.repoRoot, stateRoot:paths.stateRoot, artifactRoot:paths.artifactRoot,
     validateCheckpoint:async () => {
       if (JSON.stringify(await readRun(paths,checkpoint.runId)) !== revision) throw error('CHECKPOINT_CHANGED');
     },
@@ -232,9 +315,9 @@ async function execute(command,paths,options) {
   const exitCode = ok ? 0 : !run.finalized ? 130 : run.state === 'stop_with_unavailable' ? 2 : 1;
   return {command,ok,exitCode,run};
 }
-async function finalize(paths,options) {
+async function finalize(paths,options, manual = false) {
   if (Boolean(options.run) === Boolean(options.worktree)) throw error('INVALID_ARGUMENT');
-  const manager = resources(paths,operatorModule(paths));
+  const manager = resources(paths,manual ? {} : operatorModule(paths));
   const finish = async snapshot => {
     if (options.productId && options.productId !== snapshot.productId) throw error('PRODUCT_MISMATCH');
     if (snapshot.finalized) return snapshot;
@@ -247,8 +330,12 @@ async function finalize(paths,options) {
       const run = await readRun(paths,snapshot.runId);
       if (run.finalized) return run;
       if (run.productId !== snapshot.productId) throw error('PRODUCT_MISMATCH');
+      if (manual && (run.state !== 'prepare' || run.maxIterations !== undefined)) throw error('RUN_ALREADY_STARTED');
       delete run.pending;
-      Object.assign(run,{finalized:true,state:'finalize',finalizedAt:new Date().toISOString(),errorCode:'CANCELLED'});
+      Object.assign(run,{finalized:true,state:'finalize',finalizedAt:new Date().toISOString()});
+      if (manual) run.result = {recorded:true};
+      else run.errorCode = 'CANCELLED';
+      await sessions.finish(run);
       await writeRun(paths,run);
       await appendJournal(paths,{event:'finalize',runId:run.runId});
       return run;
@@ -269,7 +356,32 @@ async function finalize(paths,options) {
   }
   return {command:'finalize',worktreeId,finalized,busy,ok:!busy.length,...(busy.length && {errorCode:'LOCK_HELD'})};
 }
+async function analyze(paths,options,allRecommendations = false) {
+  const limit = Number(options.limit ?? 20);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500 || options.offset !== undefined) {
+    throw error('INVALID_ARGUMENT');
+  }
+  const scope = await namespace(paths,options.productId);
+  const componentRoots = project.detect(paths.repoRoot).components.map(component=>component.root);
+  const report = await analyzeSessions(sessions.history(paths,scope,options),
+    {componentRoots,limit:allRecommendations ? Infinity : limit});
+  return {repoId:scope.repoId,...report};
+}
 async function commandResult(command, options = {}) {
+  const result = await dispatch(command,options);
+  if (result?.run?.finalized && result.run.session &&
+      (['run','loop','resume'].includes(command) || (command === 'session' && result.action === 'finish'))) {
+    const {runId,productId,session} = result.run;
+    const proposals = await afterSession(resolvePaths(options),{repoId:session.repoId,productId,runId},
+      {analyze,namespace,operatorModule});
+    if (proposals) result.proposals = proposals;
+  }
+  // The pre-existing dirty files are checkpoint bookkeeping, not agent output.
+  if (result?.run?.session) delete result.run.session.baseline;
+  for (const run of result?.runs ?? []) if (run.session) delete run.session.baseline;
+  return result;
+}
+async function dispatch(command, options) {
   const paths = resolvePaths(options);
   checkLiveDestinations(paths);
   const safety = environmentSafety(options);
@@ -277,6 +389,18 @@ async function commandResult(command, options = {}) {
   if (command === 'doctor') return doctor(options);
   checkPaths(paths);
   if (options.run !== undefined) runPath(paths, options.run);
+  if (command === 'codex') return codex.configure(paths,options);
+  if (command === 'session') {
+    const action = options._?.[0] ?? 'list';
+    if (action === 'list') return sessions.list(paths,await namespace(paths,options.productId),options);
+    if (action === 'analyze') return {command,action,...await analyze(paths,options)};
+    if (action === 'start') return {command,action,run:await bootstrap(paths,options)};
+    if (action === 'finish' && options.run) {
+      const {run} = await finalize(paths,options,true);
+      return {command,action,run};
+    }
+    throw error('INVALID_ARGUMENT');
+  }
   if (command === 'ensure-h5-session' || command === 'build-surface') return surface(command,paths,options);
   if (command === 'init' || command === 'install-skill') {
     const file = path.join(paths.repoRoot,'.mcp.json');
@@ -289,15 +413,7 @@ async function commandResult(command, options = {}) {
     return {command,...profile,clients,mcpPath:file};
   }
   if (command === 'detect') return {command,result:project.detect(paths.repoRoot)};
-  if (command === 'evolve') {
-    const subcommand = options._?.[0] || 'status';
-    const config = subcommand === 'evaluate' ? operatorModule(paths).evaluation : {};
-    const engine = new EvolutionEngine({...config,stateRoot:paths.stateRoot});
-    if (subcommand === 'status') return {command,subcommand,result:{candidates:engine.archive(),activeVersion:engine.activeVersion,pareto:engine.pareto,stabilityTasks:engine.stabilityTasks}};
-    if (subcommand !== 'evaluate' || !options.candidate) throw error('INVALID_ARGUMENT');
-    const {result} = await engine.evaluate(options.candidate);
-    return {command,subcommand,result,ok:result.passed,errorCode:result.reason};
-  }
+  if (command === 'evolve') return evolve(paths,options,{analyze,namespace,operatorModule});
   if (command === 'gc') {
     if (options.apply && !options.ownedOnly) throw error('OWNED_ONLY_REQUIRED');
     const manager = resources(paths, operatorModule(paths));
@@ -357,6 +473,20 @@ async function commandResult(command, options = {}) {
 }
 async function main(argv = process.argv.slice(2)) {
   const [command, ...args] = argv;
+  if (command === 'codex' && args[0] === 'event') {
+    // Hooks must not block a developer's turn or inject text into its context.
+    try {
+      const options = parseArgs(args);
+      const event = await codex.input(process.stdin);
+      checkLiveDestinations(resolvePaths({...options,repoRoot:event.cwd}));
+      const completed = await codex.capture(options,event);
+      if (completed) await afterSession(completed.paths,completed,{analyze,namespace,operatorModule});
+      console.log('{}');
+    } catch {
+      console.log(JSON.stringify({systemMessage:'Loopforge could not record this Codex event.'}));
+    }
+    return 0;
+  }
   if (!command || command === '--version' || command === 'version') {
     console.log(`harness-rsi ${VERSION}`);
     return 0;
