@@ -58,11 +58,12 @@ async function doctor(options = {}) {
   } catch (e) {
     projectCheck = { ok: false, errors: [{ code: e.code || 'PROJECT_DETECT_FAILED', message: e.message }] };
   }
-  const ok = errors.length === 0 && projectCheck?.ok === true;
+  const stateOk = errors.length === 0;
+  const ok = stateOk && projectCheck?.ok === true;
   const external = !errors.includes('STATE_ROOT_INSIDE_REPOSITORY');
   const checks = {
-    repository: { ok: true, root: paths.repoRoot }, stateRoot: { ok, path: paths.stateRoot, external },
-    stateWritable: { ok }, artifactWritable: { ok }, journal: { ok, path: paths.journalPath },
+    repository: { ok: true, root: paths.repoRoot }, stateRoot: { ok: stateOk, path: paths.stateRoot, external },
+    stateWritable: { ok: stateOk }, artifactWritable: { ok: stateOk }, journal: { ok: stateOk, path: paths.journalPath },
     project: projectCheck,
   };
   return { schemaVersion:'1.0', command:'doctor', ok, version:VERSION, node:process.versions.node, paths, checks, errors };

@@ -111,6 +111,9 @@ test('doctor exposes project adapter requirements separately from state health',
   });
   assert.equal(result.ok, false);
   assert.equal(result.checks.project.ok, false);
+  assert.equal(result.checks.stateRoot.ok, true);
+  assert.equal(result.checks.stateWritable.ok, true);
+  assert.equal(result.checks.artifactWritable.ok, true);
   assert.equal(result.checks.project.needsAdapter, true);
   assert.equal(result.checks.project.warnings[0].code, 'PROJECT_ADAPTER_REQUIRED');
   await fs.rm(root, { recursive: true, force: true });
