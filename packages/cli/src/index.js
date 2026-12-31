@@ -16,6 +16,39 @@ const sessions = require('./session');
 const codex = require('./codex');
 const { resolvePaths, checkPaths, ensureLayout, runPath, writeRun, readRun, appendJournal, listRuns, environmentSafety, error } = state;
 const VERSION = require('../package.json').version;
+const HELP_TEXT = `Usage: loopforge <command> [options]
+
+Commands:
+  init                         Initialize project metadata and MCP client config
+  detect                       Detect the current project
+  doctor [--json]              Check project and runtime health
+  bootstrap                    Create a new RSI run
+  run | loop | resume          Execute or resume an RSI run
+  finalize                     Finalize a run
+  status                       Show runtime paths and active runs
+  handoff                      Hand off a run for later resume
+  session <action>             Manage or analyze sessions
+  evolve <action>              Inspect evolution status or recommendations
+  gc [--apply --owned-only]    Plan or apply owned resource cleanup
+  worktree <action>            Inspect or manage the current worktree
+  ensure-h5-session            Establish an H5 session through the operator adapter
+  build-surface               Build a surface through the operator adapter
+  read-artifact               Read a bounded artifact page
+  codex                       Configure or record Codex integration
+  mcp-server                  Serve the MCP tool registry over stdio
+  install-skill               Install managed MCP skill configuration
+  version                     Print the installed version
+
+Global options:
+  --help, -h                  Show this help
+  --version                   Print the installed version
+  --json                      Print command output as formatted JSON
+`;
+
+function printHelp() {
+  console.log(HELP_TEXT);
+  return 0;
+}
 
 async function doctor(options = {}) {
   const paths = resolvePaths(options);
@@ -487,6 +520,8 @@ async function main(argv = process.argv.slice(2)) {
     }
     return 0;
   }
+  if (command === '--help' || command === '-h' || command === 'help' ||
+      args.includes('--help') || args.includes('-h')) return printHelp();
   if (!command || command === '--version' || command === 'version') {
     console.log(`harness-rsi ${VERSION}`);
     return 0;
@@ -514,4 +549,4 @@ async function main(argv = process.argv.slice(2)) {
   }
 }
 if (require.main === module) main().then(code => { process.exitCode = code; });
-module.exports = { ...state, VERSION, doctor, parseArgs, commandResult, main };
+module.exports = { ...state, VERSION, HELP_TEXT, doctor, parseArgs, commandResult, main };

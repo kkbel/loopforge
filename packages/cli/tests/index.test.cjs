@@ -3,7 +3,32 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { doctor, resolvePaths, isWithin, canonical, environmentSafety, ERROR_CODES } = require('../dist/index.js');
+const { doctor, resolvePaths, isWithin, canonical, environmentSafety, ERROR_CODES, HELP_TEXT, main } = require('../dist/index.js');
+
+test('help is available from the CLI entry point and does not require a project', async () => {
+  const output = [];
+  const errors = [];
+  const previousLog = console.log;
+  const previousError = console.error;
+  console.log = (...args) => output.push(args.join(' '));
+  console.error = (...args) => errors.push(args.join(' '));
+  try {
+    assert.equal(await main(['--help']), 0);
+    assert.equal(await main(['doctor', '--help']), 0);
+    assert.equal(await main(['help']), 0);
+  } finally {
+    console.log = previousLog;
+    console.error = previousError;
+  }
+  assert.equal(errors.length, 0);
+  assert.equal(output.length, 3);
+  for (const text of output) {
+    assert.equal(text, HELP_TEXT);
+    assert.match(text, /Usage: loopforge <command> \[options\]/);
+    assert.match(text, /init/);
+    assert.match(text, /--version/);
+  }
+});
 
 test('canonical path identity is case and slash stable and environment policy fails closed', () => {
   assert.equal(canonical(process.cwd()), canonical(process.cwd()).replace(/\\/g, '/'));
