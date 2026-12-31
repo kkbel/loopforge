@@ -124,3 +124,38 @@ in the leased checkout, build the entry points, then serve the output on the
 leased loopback port without an API proxy. Use the [anonymous Chrome suite](web-runner.md#anonymous-pages)
 for `run()` and `cleanContext()`. Restrict the scenario and product to the
 operator's known values. `doctor` reports hook availability, not a verdict.
+
+## Multiple web surfaces
+
+A project does not need to produce one directory or one URL space for every
+scenario. Keep the build and serving rules in the trusted adapter, then map
+each generated root to the URL prefix that the browser should see:
+
+```js
+const assets = await createStaticAssetMap({
+  roots: [
+    { root: path.join(worktree, "frontend/dist"), prefix: "/admin" },
+    {
+      root: path.join(worktree, "miniprogram/dist/ui-review/h5"),
+      prefix: "/brand-preview",
+      symlinkRoots: [path.join(worktree, "miniprogram/ui-review")],
+      exclude: ["ui-review-build.json"]
+    }
+  ],
+  fallbacks: [{ from: "/static/", to: "/brand-preview/static/" }]
+})
+```
+
+The map rejects traversal, directory roots that are symlinks, and undeclared
+symlink targets. `symlinkRoots` permits generated outputs that intentionally
+refer back to source assets, while `exclude` removes generated records such as
+timestamps from the build identity. The resulting `buildId` is therefore tied
+to served bytes and URL keys, not to a particular checkout path.
+
+Give materially different surfaces separate scenarios and separate live
+policies. Each policy pins its own source commit, build identity, expected
+route, evidence markers and visual hash. A brand review, admin login and
+mobile shell can then use different build commands and resource roots while
+sharing the same repository and Loopforge core. Do not put those policies in
+the candidate checkout; keep them beside the trusted adapter and point each
+operator wrapper at its own state and artifact directories.
