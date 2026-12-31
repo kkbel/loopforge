@@ -48,6 +48,20 @@ test("supports controlled absolute asset fallback for mounted applications", asy
   assert.equal(await assets.read("/assets/missing.js"), undefined);
 });
 
+test("can exclude stale build paths before mounting another component", async t => {
+  const fixtureRoot = await fixture(t);
+  await fs.mkdir(path.join(fixtureRoot.frontend, "brand-preview"), {recursive: true});
+  await fs.writeFile(path.join(fixtureRoot.frontend, "brand-preview", "index.html"), "stale");
+  const assets = await createStaticAssetMap({
+    roots: [
+      {root: fixtureRoot.frontend, exclude: ["brand-preview/**"]},
+      {root: fixtureRoot.review, prefix: "/brand-preview"},
+    ],
+  });
+  assert.equal((await assets.read("/brand-preview/")).body.toString(), "<main>review</main>");
+  assert.equal((await assets.read("/brand-preview/index.html")).body.toString(), "<main>review</main>");
+});
+
 test("build ids are deterministic and include mapped bytes", async t => {
   const fixtureRoot = await fixture(t);
   const options = {roots: [{root: fixtureRoot.frontend, prefix: ""}]};
@@ -81,4 +95,8 @@ test("rejects symlinked roots and files", async t => {
     createStaticAssetMap({roots: [{root: fixtureRoot.review}]}),
     {code: "STATIC_ASSET_SYMLINK"},
   );
+  const resolved = await createStaticAssetMap({
+    roots: [{root: fixtureRoot.review, symlinkRoots: [fixtureRoot.frontend]}],
+  });
+  assert.equal((await resolved.read("/linked.js")).body.toString(), "console.log('frontend')");
 });

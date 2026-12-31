@@ -70,19 +70,41 @@ async function realDirectory(root) {
   return real;
 }
 
-async function collectFiles(root, prefix, entries) {
+function excluded(relative, excludes) {
+  const value = relative.split(path.sep).join("/");
+  return excludes.some(pattern => {
+    if (typeof pattern !== "string" || !pattern) throw fail("STATIC_ASSET_CONFIG");
+    const normalized = pattern.replace(/^\/+/, "").replace(/\/+$/, "");
+    return normalized.endsWith("/**")
+      ? value === normalized.slice(0, -3) || value.startsWith(`${normalized.slice(0, -3)}/`)
+      : value === normalized;
+  });
+}
+
+async function collectFiles(root, prefix, entries, symlinkRoots = [], excludes = []) {
   const walk = async current => {
     const names = (await fs.readdir(current)).sort();
     for (const name of names) {
-      const file = path.join(current, name);
-      const stat = await fs.lstat(file);
-      if (stat.isSymbolicLink()) throw fail("STATIC_ASSET_SYMLINK");
+      const declaredFile = path.join(current, name);
+      let file = declaredFile;
+      let stat = await fs.lstat(declaredFile);
+      if (stat.isSymbolicLink()) {
+        const target = await fs.realpath(file).catch(() => { throw fail("STATIC_ASSET_SYMLINK"); });
+        if (!symlinkRoots.some(root => {
+          const relative = path.relative(root, target);
+          return relative && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+        })) throw fail("STATIC_ASSET_SYMLINK");
+        file = target;
+        stat = await fs.lstat(file);
+        if (!stat.isFile()) throw fail("STATIC_ASSET_SYMLINK");
+      }
       if (stat.isDirectory()) {
         await walk(file);
         continue;
       }
       if (!stat.isFile()) throw fail("STATIC_ASSET_FILE");
-      const relative = path.relative(root, file);
+      const relative = path.relative(root, declaredFile);
+      if (excluded(relative, excludes)) continue;
       const key = joinUrl(prefix, relative);
       if (entries.has(key)) throw fail("STATIC_ASSET_CONFLICT");
       const entry = {file, size: stat.size, contentType: MIME_TYPES.get(path.extname(file).toLowerCase()) || "application/octet-stream"};
@@ -127,7 +149,9 @@ async function createStaticAssetMap({roots = [], routes = [], fallbacks = []} = 
     const prefix = normalizePrefix(item.prefix || "");
     if (rootsByPath.has(root)) throw fail("STATIC_ASSET_CONFLICT");
     rootsByPath.set(root, prefix);
-    await collectFiles(root, prefix, entries);
+    const symlinkRoots = [];
+    for (const allowed of item.symlinkRoots || []) symlinkRoots.push(await realDirectory(allowed));
+    await collectFiles(root, prefix, entries, symlinkRoots, item.exclude || []);
   }
   for (const item of routes) {
     if (!item || typeof item.route !== "string" || typeof item.file !== "string" || !path.isAbsolute(item.file)) {
