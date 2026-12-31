@@ -214,4 +214,44 @@ async function createStaticAssetMap({roots = [], routes = [], fallbacks = []} = 
   };
 }
 
-module.exports = {createStaticAssetMap, MIME_TYPES};
+/**
+ * Create an HTTP handler for a previously validated static asset map.
+ *
+ * The handler deliberately serves GET requests only and can pin the expected
+ * Host header to the lease-owned loopback endpoint. It never exposes the
+ * filesystem path behind an asset and converts malformed URLs into a 400.
+ */
+function createStaticAssetHandler(map, {host, headers = {}} = {}) {
+  if (!map || typeof map.read !== "function") throw fail("STATIC_ASSET_CONFIG");
+  if (host !== undefined && (typeof host !== "string" || !host)) throw fail("STATIC_ASSET_CONFIG");
+  if (!headers || typeof headers !== "object" || Array.isArray(headers)) throw fail("STATIC_ASSET_CONFIG");
+  return async (req, res) => {
+    const requestHost = req?.headers?.host;
+    if (req?.method !== "GET" || (host !== undefined && requestHost !== host)) {
+      res.writeHead(404).end();
+      return;
+    }
+    const rawUrl = typeof req.url === "string" ? req.url : "/";
+    let asset;
+    try {
+      asset = await map.read(rawUrl.split("?")[0]);
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
+    if (!asset) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, {
+      ...headers,
+      "Content-Type": asset.contentType,
+      "Content-Length": String(asset.body.length),
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end(asset.body);
+  };
+}
+
+module.exports = {createStaticAssetMap, createStaticAssetHandler, MIME_TYPES};

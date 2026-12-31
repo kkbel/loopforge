@@ -3,7 +3,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const {createStaticAssetMap} = require("../dist/index.js");
+const {createServer} = require("node:http");
+const {once} = require("node:events");
+const {createStaticAssetMap, createStaticAssetHandler} = require("../dist/index.js");
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "lf-assets-"));
@@ -99,4 +101,37 @@ test("rejects symlinked roots and files", async t => {
     roots: [{root: fixtureRoot.review, symlinkRoots: [fixtureRoot.frontend]}],
   });
   assert.equal((await resolved.read("/linked.js")).body.toString(), "console.log('frontend')");
+});
+
+test("serves a validated asset map through an exact-host GET handler", async t => {
+  const fixtureRoot = await fixture(t);
+  const assets = await createStaticAssetMap({roots: [{root: fixtureRoot.frontend}]});
+  const server = createServer(createStaticAssetHandler(assets, {
+    host: "127.0.0.1:0",
+    headers: {"X-Test": "loopforge"},
+  }));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const port = server.address().port;
+  server.close();
+  await once(server, "close");
+
+  const live = createServer(createStaticAssetHandler(assets, {
+    host: `127.0.0.1:${port}`,
+    headers: {"X-Test": "loopforge"},
+  }));
+  live.listen(port, "127.0.0.1");
+  await once(live, "listening");
+  t.after(() => live.close());
+
+  const get = await fetch(`http://127.0.0.1:${port}/?cache=1`);
+  assert.equal(get.status, 200);
+  assert.equal(get.headers.get("x-test"), "loopforge");
+  assert.equal(get.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(await get.text(), "<main>frontend</main>");
+
+  const missing = await fetch(`http://127.0.0.1:${port}/missing.js`);
+  assert.equal(missing.status, 404);
+  const post = await fetch(`http://127.0.0.1:${port}/`, {method: "POST"});
+  assert.equal(post.status, 404);
 });

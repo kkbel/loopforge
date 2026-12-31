@@ -152,6 +152,10 @@ refer back to source assets, while `exclude` removes generated records such as
 timestamps from the build identity. The resulting `buildId` is therefore tied
 to served bytes and URL keys, not to a particular checkout path.
 
+Use `createStaticAssetHandler(map, { host })` for the loopback server. It
+accepts only `GET`, pins the expected `Host`, sets a no-store cache policy and
+returns a generic 404 or 400 without revealing filesystem paths.
+
 Give materially different surfaces separate scenarios and separate live
 policies. Each policy pins its own source commit, build identity, expected
 route, evidence markers and visual hash. A brand review, admin login and
