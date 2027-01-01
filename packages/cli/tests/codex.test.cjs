@@ -6,7 +6,7 @@ const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 
 function setup(t) {
-  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),"lf hook's "));
+  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),"lf hook's & 测试 (A) "));
   t.after(()=>fs.rmSync(base,{recursive:true,force:true}));
   const repo = path.join(base,'primary'), wt = path.join(base,'linked');
   const state = path.join(base,'state'), home = path.join(base,'codex');
@@ -20,27 +20,37 @@ function setup(t) {
   const env = {...process.env,CODEX_HOME:home,LOOPFORGE_STATE_ROOT:state,LOOPFORGE_ARTIFACT_ROOT:path.join(base,'artifacts')};
   const cli = (...args)=>JSON.parse(execFileSync(process.execPath,[require.resolve('../dist'),...args],{cwd:repo,encoding:'utf8',env}));
   const configure = action=>cli('codex',action,'--scope','user','--product-id','demo');
-  const send = (name,cwd,extra={})=>{
+  const send = (name,cwd,extra={},overrides={})=>{
     const hook = JSON.parse(fs.readFileSync(file)).hooks[name].at(-1).hooks[0];
     const input = JSON.stringify({hook_event_name:name,cwd,session_id:'private-thread',turn_id:'private-turn',
       transcript_path:'/never/read',prompt:'private-prompt',last_assistant_message:'private-reply',...extra});
-    const out = execFileSync('/bin/sh',['-c',hook.command],{cwd,env,input,encoding:'utf8'});
+    const options = {cwd,env:{...env,...overrides},input,encoding:'utf8',windowsHide:true};
+    // Native Codex uses PowerShell and falls back to a raw quoted /C command
+    // on hosts without shell metadata. Exercise both with actual JSON stdin.
+    let out;
+    if (process.platform !== 'win32') out = execFileSync('/bin/sh',['-c',hook.command],options);
+    else if (name === 'Interrupt') out = execFileSync(process.env.ComSpec,['/d','/C',`"${hook.command}"`],
+      {...options,windowsVerbatimArguments:true});
+    else out = execFileSync(path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),
+      ['-NoProfile','-NonInteractive','-Command',hook.command],options);
     if (out) assert.deepEqual(JSON.parse(out),{});
   };
   return {repo,wt,home,file,state,cli,configure,send,git};
 }
 
-test('user hooks preserve other commands and record each worktree turn once without message text',
-  {skip:process.platform==='win32'},t=>{
+test('user hooks preserve other commands and record each worktree turn once without message text',t=>{
     const {repo,wt,home,file,state,cli,configure,send,git} = setup(t);
-    const existing = {hooks:{Stop:[{hooks:[{type:'command',command:'echo existing'}]}]}};
-    fs.writeFileSync(file,JSON.stringify(existing));
+    const orca = {hooks:[{type:'command',command:'C:/Example/.orca/agent-hooks/codex-hook.cmd',timeout:10}]};
+    const existing = {hooks:{SessionStart:[orca],UserPromptSubmit:[orca],Stop:[orca],Interrupt:[orca]}};
+    fs.writeFileSync(file,'\uFEFF'+JSON.stringify(existing));
     assert.equal(configure('install').changed,true);
     assert.equal(configure('install').changed,false);
     assert.equal(configure('status').configured.length,3);
-    assert.deepEqual(JSON.parse(fs.readFileSync(file)).hooks.Stop[0],existing.hooks.Stop[0]);
+    const installed = JSON.parse(fs.readFileSync(file));
+    for (const event of Object.keys(existing.hooks)) assert.deepEqual(installed.hooks[event][0],orca);
     execFileSync('git',['init','-q',home]);
     send('UserPromptSubmit',home);
+    send('UserPromptSubmit',home,{cwd:repo});
     send('UserPromptSubmit',repo,{cwd:home});
     send('Stop',wt);
     assert.equal(fs.existsSync(state),false);
@@ -68,11 +78,11 @@ test('user hooks preserve other commands and record each worktree turn once with
       assert.doesNotMatch(fs.readFileSync(path.join(state,'runs',run.runId+'.json'),'utf8'),/private-|never\/read|baseline/);
     }
     assert.equal(configure('remove').changed,true);
+    assert.equal(configure('remove').changed,false);
     assert.deepEqual(JSON.parse(fs.readFileSync(file)),existing);
   });
 
-test('Codex Stop can generate a module smoke task; concurrent proposals across worktrees converge',
-  {skip:process.platform==='win32'},async t=>{
+test('Codex Stop can generate a module smoke task; concurrent proposals across worktrees converge',async t=>{
     const {repo,wt,home,state,cli,configure,send} = setup(t);
     configure('install');
     const evolve = (...args)=>cli('evolve',...args,'--product-id','demo').result;
@@ -104,18 +114,46 @@ test('Codex Stop can generate a module smoke task; concurrent proposals across w
     assert.deepEqual(evolve('status').sessionEvolution.candidates.map(c=>c.behavior.module),['src','lib']);
   });
 
-test('installer refuses symlinked config and malformed groups without overwriting other hooks',
-  {skip:process.platform==='win32'},async t=>{
+test('installer refuses linked config and malformed groups without overwriting other hooks',async t=>{
     const {repo,file,state} = setup(t);
     const {commandResult} = require('../dist');
     const install = ()=>commandResult('codex',{repoRoot:repo,stateRoot:state,_:['install']});
     fs.mkdirSync(path.join(repo,'.codex'));
     const project = path.join(repo,'.codex','hooks.json');
     fs.writeFileSync(file,'{}');
-    fs.symlinkSync(file,project);
+    if (process.platform === 'win32') fs.linkSync(file,project);
+    else fs.symlinkSync(file,project);
     await assert.rejects(install(),{code:'UNSAFE_HOOK_PATH'});
     fs.unlinkSync(project);
     fs.writeFileSync(project,'{"hooks":{"Stop":"unexpected"}}');
     await assert.rejects(install(),{code:'INVALID_HOOK_CONFIG'});
     assert.equal(fs.readFileSync(project,'utf8'),'{"hooks":{"Stop":"unexpected"}}');
+    fs.unlinkSync(project);
+    await install();
+    const edited = JSON.parse(fs.readFileSync(project));
+    edited.hooks.Stop[0].hooks[0].commandWindows = 'other-command';
+    fs.writeFileSync(project,JSON.stringify(edited));
+    for (const action of ['status','install','remove']) {
+      await assert.rejects(commandResult('codex',{repoRoot:repo,stateRoot:state,_:[action]}),
+        {code:'CODEX_HOOK_CONFLICT'});
+      assert.deepEqual(JSON.parse(fs.readFileSync(project)),edited);
+    }
+  });
+
+test('Windows hooks reject cmd variable expansion and do not trust Git redirects or a checkout-local git.exe',
+  {skip:process.platform!=='win32'},async t=>{
+    const {repo,home,file,state,configure,send} = setup(t);
+    const {commandResult} = require('../dist');
+    for (const name of ['%PATH%','!RANDOM!','$env','`n','left\u2019quote']) {
+      await assert.rejects(commandResult('codex',{repoRoot:repo,stateRoot:path.join(state,name),_:['install']}),
+        {code:'UNSAFE_HOOK_ARGUMENT'});
+    }
+    assert.equal(fs.existsSync(file),false);
+    configure('install');
+    send('UserPromptSubmit',home,{cwd:repo},{GIT_DIR:path.join(repo,'.git'),GIT_WORK_TREE:repo});
+    assert.equal(fs.existsSync(state),false);
+    fs.writeFileSync(path.join(repo,'git.exe'),'invalid local executable');
+    send('UserPromptSubmit',repo);
+    send('Stop',repo);
+    assert.equal(fs.readdirSync(path.join(state,'runs')).length,1);
   });

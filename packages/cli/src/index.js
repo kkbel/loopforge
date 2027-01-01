@@ -8,7 +8,8 @@ const { ResourceManager, gitWorktreeIdentity } = require('@loopforge/resource-ma
 const { Orchestrator, classifyFailure } = require('@loopforge/orchestrator');
 const { Verifier, LivePolicyVerifier, sha256 } = require('@loopforge/verifier');
 const { analyzeSessions } = require('@loopforge/evolution-engine');
-const { evolve,afterSession } = require('./evolve');
+const { evolve,afterSession,activeSmokes } = require('./evolve');
+const { applySmoke } = require('./session-operator');
 const { miniGate, validateBuilds } = require('./compile-gate');
 const fs = require('node:fs/promises');
 const state = require('./state');
@@ -29,12 +30,13 @@ Commands:
   handoff                      Hand off a run for later resume
   session <action>             Manage or analyze sessions
   evolve <action>              Inspect evolution status or recommendations
+  evolve auto off|on|full      Disable, propose only, or promote safe module checks
   gc [--apply --owned-only]    Plan or apply owned resource cleanup
   worktree <action>            Inspect or manage the current worktree
   ensure-h5-session            Establish an H5 session through the operator adapter
   build-surface               Build a surface through the operator adapter
   read-artifact               Read a bounded artifact page
-  codex                       Configure or record Codex integration
+  codex install|status|remove  Manage hooks (--scope user covers linked worktrees)
   mcp-server                  Serve the MCP tool registry over stdio
   install-skill               Install managed MCP skill configuration
   version                     Print the installed version
@@ -504,6 +506,29 @@ async function dispatch(command, options) {
   }
   return null;
 }
+// Inspect the completed turn before learning from it. A rule cannot count
+// its own training run as evidence of use, or override a verifier verdict.
+async function inspectTurn({paths,repoId,productId,runId,record}) {
+  const checks = [];
+  try {
+    for (const {candidateId,version,smoke} of await activeSmokes(paths,{repoId,productId})) {
+      const {matched,checked,issues} = applySmoke(smoke,record);
+      if (matched) checks.push({candidateId,version,checked,issues});
+    }
+    if (!checks.length) return {};
+    const run = await readRun(paths,runId);
+    run.session.codex.checks = checks;
+    await writeRun(paths,run);
+    await appendJournal(paths,{event:'evolve:apply',runId,checks});
+    const issues = [...new Set(checks.flatMap(check=>check.issues))];
+    if (issues.length) return {systemMessage:`Loopforge: ${issues.join(', ')}. Review session ${runId}.`};
+  } catch {
+    await appendJournal(paths,{event:'evolve:apply-failed',runId}).catch(()=>{});
+    return {systemMessage:'Loopforge could not check this turn. See evolve status.'};
+  }
+  return {};
+}
+
 async function main(argv = process.argv.slice(2)) {
   const [command, ...args] = argv;
   if (command === 'codex' && args[0] === 'event') {
@@ -513,8 +538,9 @@ async function main(argv = process.argv.slice(2)) {
       const event = await codex.input(process.stdin);
       checkLiveDestinations(resolvePaths({...options,repoRoot:event.cwd}));
       const completed = await codex.capture(options,event);
+      const output = completed ? await inspectTurn(completed) : {};
       if (completed) await afterSession(completed.paths,completed,{analyze,namespace,operatorModule});
-      console.log('{}');
+      console.log(JSON.stringify(output));
     } catch {
       console.log(JSON.stringify({systemMessage:'Loopforge could not record this Codex event.'}));
     }

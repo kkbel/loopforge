@@ -1,26 +1,100 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const {randomUUID} = require('node:crypto');
+const {setTimeout:delay} = require('node:timers/promises');
 const {EvolutionEngine,hash} = require('@loopforge/evolution-engine');
 const {executeImprovement} = require('@loopforge/orchestrator');
 const {error,appendJournal} = require('./state');
+const {moduleSmoke,validSmoke} = require('./session-operator');
 
 function autoFile(paths,scope) {
   return path.join(paths.stateRoot,'evolution',`sessions-${hash(scope)}.auto`);
 }
 
-async function enabled(paths,scope) {
-  const stat = await fs.lstat(autoFile(paths,scope)).catch(e=>{ if (e.code !== 'ENOENT') throw e; });
-  if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.size !== 0)) throw error('UNSAFE_STATE_PATH');
-  return Boolean(stat);
+async function autoMode(paths,scope) {
+  const file = autoFile(paths,scope);
+  try {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 5) throw error('UNSAFE_STATE_PATH');
+    const marker = await fs.readFile(file,'utf8');
+    if (marker === '') return 'on'; // Legacy opt-in is proposal-only.
+    if (marker === 'full\n') return 'full';
+    throw error('UNSAFE_STATE_PATH');
+  } catch (e) {
+    if (e.code === 'ENOENT') return 'off';
+    throw e;
+  }
 }
 
-// A failed proposal must never change the original verification result.
+async function setMode(paths,scope,mode) {
+  const file = autoFile(paths,scope);
+  if (await autoMode(paths,scope) === mode) return;
+  if (mode === 'off') return fs.unlink(file);
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temp,mode === 'full' ? 'full\n' : '',{flag:'wx',mode:0o600});
+    await fs.rename(temp,file);
+  } finally { await fs.rm(temp,{force:true}); }
+}
+
+// Only declarative rules from the live version and its ancestors are usable.
+// Never load an external operator, command or repository module from a hook.
+async function activeSmokes(paths,{repoId,productId}) {
+  const sessionScope = {repoId,productId};
+  if (await autoMode(paths,sessionScope) !== 'full') return [];
+  const engine = new EvolutionEngine({stateRoot:paths.stateRoot,sessionScope});
+  return engine.activeSessionSmokes().filter(rule=>validSmoke(rule.smoke));
+}
+
+async function automate(paths,sessionScope,engine,report) {
+  const automation = {promoted:[],rejected:[],deferred:[]};
+  const groups = new Map(report.recommendations.filter(g=>g.kind === 'frequentModule').map(g=>[g.module,g]));
+  for (const task of engine.archive()) {
+    if (task.source !== 'session-analysis' || task.status !== 'proposed') continue;
+    const {candidateId,behavior} = task;
+    const group = groups.get(behavior.module);
+    let reason;
+    if (task.risk !== 'low') reason = 'REVIEW_REQUIRED';
+    else if (behavior.operation !== 'moduleSmoke') reason = 'NO_AUTOMATIC_OPERATOR';
+    else if (!group) reason = 'INSUFFICIENT_EVIDENCE';
+    if (reason) {
+      automation.deferred.push({candidateId,reason});
+      continue;
+    }
+    try {
+      const {status,...detail} = await engine.evolveSessionSmoke(candidateId,group,async candidate=>{
+        const built = await moduleSmoke(paths,candidate,sessionScope);
+        if (!built.deferred && (!validSmoke(built.behavior) || built.behavior.module !== behavior.module)) {
+          throw error('INVALID_SMOKE_RULE');
+        }
+        return built;
+      });
+      automation[status].push({candidateId,...detail});
+    } catch {
+      automation.deferred.push({candidateId,reason:'AUTOMATIC_EVALUATION_FAILED'});
+    }
+  }
+  return automation;
+}
+
+// A failed evolution cycle must never change the original verification result.
 async function afterSession(paths,{repoId,productId,runId},services) {
   try {
-    if (!await enabled(paths,{repoId,productId})) return;
-    const {result} = await evolve(paths,{_:['propose'],productId,expectedRepoId:repoId},services);
-    await appendJournal(paths,{event:'evolve:propose',runId,created:result.created,skipped:result.skipped});
-    return {created:result.created,skipped:result.skipped};
+    const sessionScope = {repoId,productId};
+    if (await autoMode(paths,sessionScope) === 'off') return;
+    const report = await services.analyze(paths,{productId},true);
+    if (report.repoId !== repoId) throw error('WORKTREE_MISMATCH');
+    return await withWriter(paths,sessionScope,async ()=>{
+      const mode = await autoMode(paths,sessionScope);
+      if (mode === 'off') return;
+      const engine = new EvolutionEngine({stateRoot:paths.stateRoot,sessionScope});
+      const {created,skipped} = engine.proposeSessions(report);
+      await appendJournal(paths,{event:'evolve:propose',runId,created,skipped});
+      if (mode === 'on') return {created,skipped};
+      const automation = await automate(paths,sessionScope,engine,report);
+      await appendJournal(paths,{event:'evolve:auto',runId,...automation});
+      return {created,skipped,automation};
+    });
   } catch {
     await appendJournal(paths,{event:'evolve:proposal-failed',runId}).catch(()=>{});
     return {errorCode:'EVOLUTION_PROPOSAL_FAILED'};
@@ -38,8 +112,17 @@ async function withWriter(paths,sessionScope,operation) {
   const {DatabaseSync} = require('node:sqlite');
   const mutex = new DatabaseSync(file);
   try {
-    try { mutex.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE'); }
-    catch (e) { if (e.errcode === 5) throw error('LOCK_HELD'); throw e; }
+    // A blocking busy_timeout would also stall an in-process writer that
+    // needs the event loop to finish reading examples and release its lock.
+    const deadline = performance.now()+5000;
+    while (true) {
+      try { mutex.exec('BEGIN IMMEDIATE'); break; }
+      catch (e) {
+        if (e.errcode !== 5) throw e;
+        if (performance.now() >= deadline) throw error('LOCK_HELD');
+        await delay(25);
+      }
+    }
     return await operation();
   } finally { mutex.close(); }
 }
@@ -114,19 +197,15 @@ async function evolve(paths,options,{analyze,namespace,operatorModule}) {
   const scoped = config=>new EvolutionEngine({...config,stateRoot:paths.stateRoot,sessionScope});
   if (subcommand === 'auto') {
     const mode = options._[1];
-    if (!['on','off'].includes(mode) || options.plan) throw error('INVALID_ARGUMENT');
-    const file = autoFile(paths,sessionScope);
-    const current = await enabled(paths,sessionScope);
-    if (mode === 'on' && !current) {
-      await fs.mkdir(path.dirname(file),{recursive:true,mode:0o700});
-      await fs.writeFile(file,'',{flag:'wx',mode:0o600});
-    } else if (mode === 'off' && current) await fs.unlink(file);
-    return {command,subcommand,result:{...sessionScope,auto:await enabled(paths,sessionScope)}};
+    if (!['on','full','off'].includes(mode) || options.plan) throw error('INVALID_ARGUMENT');
+    await withWriter(paths,sessionScope,()=>setMode(paths,sessionScope,mode));
+    return {command,subcommand,result:{...sessionScope,auto:mode !== 'off',autoMode:mode}};
   }
   if (subcommand === 'status') {
+    const mode = await autoMode(paths,sessionScope);
     const {coverage,recommendationCount,recommendations} = await analyze(paths,{...options,productId,limit:3});
     return {command,subcommand,result:{...status(new EvolutionEngine({stateRoot:paths.stateRoot})),
-      sessionEvolution:{...sessionScope,auto:await enabled(paths,sessionScope),...status(scoped())},
+      sessionEvolution:{...sessionScope,auto:mode !== 'off',autoMode:mode,...status(scoped())},
       analysis:{coverage,recommendationCount,recommendations}}};
   }
   if (subcommand === 'propose') {
@@ -167,4 +246,4 @@ async function evolve(paths,options,{analyze,namespace,operatorModule}) {
   });
 }
 
-module.exports = {evolve,afterSession};
+module.exports = {evolve,afterSession,activeSmokes};

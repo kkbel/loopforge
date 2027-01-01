@@ -21,6 +21,16 @@ function setup(t) {
   return {root,repoRoot,stateRoot,git,session};
 }
 
+test('a large pre-existing dirty tree does not hide the only new change',async t=>{
+  const {repoRoot,session} = setup(t);
+  for (let n=0;n<520;n++) fs.writeFileSync(path.join(repoRoot,`old-${n}`),'prior');
+  const {run} = await session(repoRoot,'start',{session:'busy-tree'});
+  fs.writeFileSync(path.join(repoRoot,'z-new'),'new');
+  const {run:done} = await session(repoRoot,'finish',{run:run.runId});
+  assert.equal(done.session.changes.incomplete,false);
+  assert.deepEqual(done.session.changes.files,[{path:'z-new',status:'??'}]);
+});
+
 test('session history survives checkout removal, filters old edits and never grants cross-worktree access',async t=>{
   const {root,repoRoot,stateRoot,git,session} = setup(t);
   const wt = path.join(root,'checkout');
@@ -51,7 +61,7 @@ test('session history survives checkout removal, filters old edits and never gra
   assert.equal(row.worktreeId,run.session.worktreeId);
   assert.notEqual(row.changes.from,row.changes.to);
   assert.deepEqual(row.changes.files.sort((a,b)=>a.path.localeCompare(b.path)),[
-    {path:'a file',status:'.M'},{path:'committed',committed:true},
+    {path:'a file',status:'.M'},{path:'committed',status:'A',committed:true},
     {path:'new file',status:'??'},{path:'staged',status:'A.'},
   ]);
   assert.doesNotMatch(JSON.stringify(row),/private text|\.env|existing|ignored|baseline/);
