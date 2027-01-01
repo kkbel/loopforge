@@ -106,6 +106,6 @@ async function build(root = process.cwd(), options = {}) {
 }
 module.exports = {
   VERSION, ERROR_CODES, detect, initProfile, profilePath, doctor, targetStatus, build,
-  detectComposite, createCompositeAdapter, createScenarioStateProvider, createSeededRunner,
+  detectComposite, createCompositeAdapter, runBuild, createScenarioStateProvider, createSeededRunner,
   projectConfigPath, readProjectConfig,
 };

@@ -1,6 +1,7 @@
 const {setTimeout: delay} = require('node:timers/promises');
 const {createTestChrome} = require('./chrome');
 const {freezeSuite} = require('./extension');
+const {canonicalPng} = require('./png');
 
 const fail = code => Object.assign(new Error(code), {code});
 
@@ -31,12 +32,26 @@ async function captureChromeSuite({executable, privateRoot, origin, scenarios, s
           await delay(100, undefined, {signal});
         }
       }
-      const shot = await step({action:'capture', text:marker, selector});
+      let shot;
+      let screenshot;
+      let previousScreenshot;
+      let stable = false;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        shot = await step({action:'capture', text:marker, selector});
+        screenshot = canonicalPng(Buffer.from(shot.screenshot, 'base64')).toString('base64');
+        if (attempt > 0 && screenshot === previousScreenshot) {
+          stable = true;
+          break;
+        }
+        previousScreenshot = screenshot;
+        if (attempt < 4) await delay(100, undefined, {signal});
+      }
+      if (!stable) throw fail('VISUAL_NOT_STABLE');
       if (!shot.ok || shot.url !== origin + route || !shot.documentId ||
           !shot.network.some(entry => entry.url === new URL(shot.url).pathname && entry.status === 200)) {
         throw fail('EVIDENCE_INVALID');
       }
-      captures.push({...shot, scenarioId:id});
+      captures.push({...shot, scenarioId:id, screenshot});
     }
   } finally {
     await browser.close({discardProfile:true});

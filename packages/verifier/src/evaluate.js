@@ -13,6 +13,12 @@ function requireFact(condition, code) {
   if (!condition) throw new Error(code);
 }
 
+function commandExpectation(value) {
+  return value && typeof value === "object" && !Array.isArray(value) &&
+    value.type === "command" && typeof value.command === "string" && value.command.trim() &&
+    Number.isInteger(value.exitCode) && value.exitCode === 0;
+}
+
 function read(root, ...parts) {
   const file = path.join(root, ...parts);
   const info = fs.lstatSync(file);
@@ -81,12 +87,25 @@ function evaluate({ trustRoot, artifactRoot, verifierSha, manifestSha, binding }
     manifest.sourceSha === sourceSha && manifest.buildId === buildId && manifest.evidenceLevel === evidenceLevel &&
     manifest.productId===binding.productId &&
     artifactDigests.length > 0 && equal(manifest.artifactDigests, artifactDigests.sort()), "VERIFIER_BINDING_MISMATCH");
+  const command = manifest.expected?.type === "command";
+  if (command) {
+    requireFact(evidenceLevel === "code-static" && !Object.hasOwn(manifest.expected, "scenarios") &&
+      commandExpectation(manifest.expected), "VERIFIER_MANIFEST_INVALID");
+  }
   const scenarios = manifest.expected.scenarios;
   const remaining = scenarios && new Set(Object.keys(scenarios));
   if (scenarios) requireFact(isRecord(scenarios) && remaining.size === artifactDigests.length &&
     text(binding.productId), "VERIFIER_SCENARIO_MISMATCH");
   const results = artifactDigests.map(digest => {
     const observed = readEvidence(artifactRoot,digest,binding);
+    if (command) {
+      return {
+        command: observed.kind === "command" &&
+          observed.command === manifest.expected.command &&
+          observed.exitCode === manifest.expected.exitCode &&
+          observed.status === "passed",
+      };
+    }
     if (!scenarios) return evaluateLayers(observed,manifest.expected);
     requireFact(remaining.delete(observed.scenarioId), "VERIFIER_SCENARIO_MISMATCH");
     const expected = scenarios[observed.scenarioId];

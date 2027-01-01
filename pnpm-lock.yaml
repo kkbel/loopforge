@@ -209,6 +209,9 @@ importers:
       '@loopforge/verifier':
         specifier: workspace:*
         version: link:../verifier
+      '@loopforge/web-runner':
+        specifier: workspace:*
+        version: link:../web-runner
 
   packages/client-packs: {}
 
