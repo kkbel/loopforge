@@ -147,7 +147,13 @@ passes only these metrics into evaluation. Treat `behavior.operation` and
 `behavior.steps` as identifiers for operator-owned implementations, never as
 shell commands. Do not use a historical pass rate as the candidate's score.
 
-CLI evaluation cannot promote a candidate. An operator using the SDK must
+`evolve auto full` opts one repository and product into the built-in, metadata-only
+`moduleSmoke` operator. It evaluates and promotes low-risk rules under a scoped
+writer lock; a later Codex turn applies the active lineage before mining that
+turn. `auto on` retains the original proposal-only behavior. Neither mode can
+load external runners or promote high-risk changes automatically.
+
+`evolve evaluate` cannot promote a candidate. An operator using the SDK must
 evaluate and promote in the same engine instance under exclusive writer
 ownership, with the same review requirements as manual candidates. `evolve
 rollback` selects only the active scoped candidate and restores its parent.

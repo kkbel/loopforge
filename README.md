@@ -26,7 +26,8 @@ Loopforge 是一个开源的开发与验收 harness。它负责管理运行状�
 | RSI 分析 | `session analyze` 按场景识别重复失败、修复后仍然失败的补丁和高频变更模块，并列出可复核的运行 ID。[分析规则](docs/development-sessions.md#分析失败修复和模块变更) |
 | 改进候选 | `evolve propose --plan` 预览候选；`evolve auto on` 在会话结束时按仓库和产品生成带证据、步骤与验收条件的任务。[操作说明](docs/development-sessions.md#生成改进候选) |
 | 改进执行 | `evolve execute --plan` 检查执行策略；`evolve execute --candidate <id>` 在隔离 worktree 中复现、修改、回归并归档补丁。 |
-| Codex 自动采集 | `codex install --scope user` 为指定仓库及关联 worktree 接入请求开始、结束和中断事件。需在 Codex 中审核钩子。 |
+| Codex 自动采集 | Windows 原生、macOS 和 Linux 可用 `codex install --scope user` 为一个仓库及关联 worktree 追加钩子，保留 Orca。需在 Codex 中审核新增命令。 |
+| 自动 RSI | `evolve auto full` 从独立会话中学习模块变更检查，经过回放、留出和变异测试后晋级，后续 Codex 轮次自动应用并记录告警。[配置和回滚](docs/development-sessions.md#自动-rsi) |
 | 工作树与资源隔离 | 为项目、产品和运行分配独立的 worktree、端口、会话与证据目录，结束时回收租约。 |
 | MCP 客户端接入 | 生成受管配置，并通过 stdio 启动 MCP server；支持分页读取和请求幂等。 |
 | H5 验证 | 连接受信浏览器扩展、会话提供方和测试 fixture，检查页面、网络、console、bridge、DOM、可访问标记与截图。 |

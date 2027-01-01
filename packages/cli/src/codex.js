@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { gitWorktreeIdentity } = require('@loopforge/resource-manager');
 const state = require('./state');
 const sessions = require('./session');
@@ -11,12 +12,37 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 const optional = async promise => promise.catch(e=>{ if (e.code !== 'ENOENT') throw e; });
 
+function hookCommand(root,scope,args) {
+  const common = path.join(root,'.git');
+  if (process.platform === 'win32') {
+    // Codex uses PowerShell for native Windows sessions, falling back to
+    // cmd.exe /C on hosts without shell metadata. Use a trusted executable
+    // and a literal invocation compatible with both, preserving stdin bytes.
+    const system = process.env.SystemRoot;
+    if (!/^[a-z]:\\[\w.\\-]+$/i.test(system)) throw state.error('UNSAFE_HOOK_PATH');
+    const shell = path.join(system,'System32','WindowsPowerShell','v1.0','powershell.exe').replaceAll('\\','/');
+    const script = [process.execPath,path.join(__dirname,'codex-windows.js'),common,...args]
+      .map(value=>{
+        // Both shells expand variables inside the outer double quotes.
+        // PowerShell also treats typographic quotation marks as syntax.
+        if (/["%!$`\r\n\u2018-\u201f]/.test(value)) throw state.error('UNSAFE_HOOK_ARGUMENT');
+        return `'${value.replaceAll("'","''")}'`;
+      }).join(' ');
+    const command = `${shell} -NoLogo -NoProfile -NonInteractive -Command "& ${script}"`;
+    if (command.length > 8170) throw state.error('HOOK_COMMAND_TOO_LONG');
+    return command;
+  }
+  const invoke = [process.execPath,path.join(__dirname,'index.js'),...args].map(quote).join(' ');
+  return scope === 'user'
+    ? `if [ "$(command -p git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = ${quote(common)} ]; then exec ${invoke}; else command -p cat >/dev/null; fi`
+    : invoke;
+}
+
 // Append groups rather than mutating existing groups: Codex identifies user
 // reviews by source file, event, group index and handler index.
 async function configure(paths,options) {
   const action = options._?.[0] ?? 'status';
   if (!['status','install','remove'].includes(action)) throw state.error('INVALID_ARGUMENT');
-  if (process.platform === 'win32') throw state.error('CODEX_POSIX_SHELL_REQUIRED');
   const {root,repoId} = await gitWorktreeIdentity(paths.repoRoot);
   if (!(await fs.lstat(path.join(root,'.git'))).isDirectory()) throw state.error('USE_MAIN_WORKTREE');
   const scope = options.scope ?? 'project';
@@ -30,39 +56,37 @@ async function configure(paths,options) {
   const stat = await optional(fs.lstat(file));
   if (stat && (!stat.isFile() || stat.nlink !== 1)) throw state.error('UNSAFE_HOOK_PATH');
   const original = stat ? await fs.readFile(file,'utf8') : undefined;
-  const config = stat ? JSON.parse(original) : {};
+  const config = stat ? JSON.parse(original.replace(/^\uFEFF/,'')) : {};
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw state.error('INVALID_HOOK_CONFIG');
   config.hooks ??= {};
   if (typeof config.hooks !== 'object' || Array.isArray(config.hooks)) throw state.error('INVALID_HOOK_CONFIG');
   const productId = options.productId ?? 'default';
   if (!/^[\w-][\w.-]{0,119}$/.test(productId)) throw state.error('INVALID_ARGUMENT');
-  const invoke = [process.execPath,path.join(__dirname,'index.js'),'codex','event',
+  const command = hookCommand(root,scope,['codex','event',
     '--repo-id',repoId,'--product-id',productId,'--state-root',paths.stateRoot,
-    '--artifact-root',paths.artifactRoot].map(quote).join(' ');
-  // Filter before Node consumes any input. Only registered Git worktrees share
-  // this directory; the receiver also verifies the event's own cwd and repoId.
-  const command = scope === 'user'
-    ? `if [ "$(command -p git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = ${quote(path.join(root,'.git'))} ]; then exec ${invoke}; else command -p cat >/dev/null; fi`
-    : invoke;
+    '--artifact-root',paths.artifactRoot]);
   const statusMessage = `Loopforge: record development turn (${repoId.slice(0,12)})`;
   const configured = [];
   let changed = false;
   for (const event of events) {
     const group = {hooks:[{type:'command',command,timeout:event === 'Interrupt' ? 3 : 15,statusMessage}]};
     const groups = config.hooks[event] ?? [];
-    if (!Array.isArray(groups)) throw state.error('INVALID_HOOK_CONFIG');
-    const index = groups.findIndex(g=>g.hooks?.some(h=>h.command === command));
+    if (!Array.isArray(groups) || groups.some(g=>!Array.isArray(g?.hooks) ||
+        g.hooks.some(h=>!h || typeof h !== 'object' || Array.isArray(h)))) throw state.error('INVALID_HOOK_CONFIG');
+    // Do not accept a modified commandWindows override or remove anyone
+    // else's handler if a group has been edited after installation.
+    const matches = groups.filter(g=>g.hooks.some(h=>h.statusMessage === statusMessage || h.command === command));
+    if (matches.length && (matches.length !== 1 || !isDeepStrictEqual(matches[0],group))) {
+      throw state.error('CODEX_HOOK_CONFLICT');
+    }
+    const index = groups.indexOf(matches[0]);
     if (index >= 0) configured.push(event);
     if (action === 'install' && index < 0) {
-      if (groups.some(g=>g.hooks?.some(h=>h.statusMessage === statusMessage))) {
-        throw state.error('CODEX_HOOK_CONFLICT');
-      }
       config.hooks[event] = [...groups,group];
       configured.push(event);
       changed = true;
     }
     if (action === 'remove' && index >= 0) {
-      if (groups[index].hooks.length !== 1) throw state.error('CODEX_HOOK_CONFLICT');
       groups.splice(index,1);
       if (!groups.length) delete config.hooks[event];
       configured.pop();
@@ -107,16 +131,16 @@ async function capture(options,event) {
   const sessionId = hash(thread);
   const runId = `codex-${hash(JSON.stringify([repoId,worktreeId,sessionId,turn]))}`;
   const productId = options.productId ?? 'default';
+  let run;
   if (name === 'UserPromptSubmit') {
     const session = await sessions.start({repositoryRoot:root,repoId,worktreeId},runId,{session:sessionId});
     session.codex = {promptBytes:typeof event.prompt === 'string' ? Buffer.byteLength(event.prompt) : 0};
-    const run = {schemaVersion:'1.0',runId,taskId:runId,productId,repoRoot:state.canonical(root),
+    run = {schemaVersion:'1.0',runId,taskId:runId,productId,repoRoot:state.canonical(root),
       scenario:'codex-turn',state:'codex_turn',iteration:0,events:[],createdAt:new Date().toISOString(),
       finalized:false,session};
     try { await state.writeRun(paths,run,true); }
     catch (e) { if (e.code === 'EEXIST') return; throw e; }
   } else {
-    let run;
     try { run = await state.readRun(paths,runId); }
     catch (e) { if (e.code === 'RUN_NOT_FOUND') return; throw e; }
     if (run.finalized || run.state !== 'codex_turn' || run.productId !== productId ||
@@ -133,7 +157,7 @@ async function capture(options,event) {
     await state.writeRun(paths,run);
   }
   await state.appendJournal(paths,{event:`codex:${name}`,runId});
-  if (name === 'Stop') return {paths,repoId,productId,runId};
+  if (name === 'Stop') return {paths,repoId,productId,runId,record:sessions.record(run)};
 }
 
 module.exports = {configure,capture,input};

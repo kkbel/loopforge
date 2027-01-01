@@ -11,7 +11,7 @@ export LOOPFORGE_ARTIFACT_ROOT="$HOME/.local/share/loopforge/artifacts"
 
 ## 自动记录 Codex 开发轮次
 
-在主工作树执行一次（macOS/Linux，POSIX shell）。使用用户级配置时，
+在主工作树执行一次（Windows 原生 PowerShell 或 macOS/Linux POSIX shell）。使用用户级配置时，
 同一仓库的其他 worktree 不需要配置文件：
 
 ```sh
@@ -25,7 +25,8 @@ loopforge codex status --scope user --product-id web
 结束后用 `loopforge session list --product-id web --json` 查找 `codex-turn`。
 
 `--scope user` 在 `$CODEX_HOME/hooks.json`（默认 `~/.codex/hooks.json`）中追加命令。
-每次先比较 Git 公共目录，匹配才启动 Loopforge；接收端再次核对事件 `cwd`
+追加时保留 Orca 等现有命令的分组和顺序。Windows 使用系统 PowerShell 和安装时的
+Node 绝对路径，不依赖 WSL 或 Git Bash。每次先比较 Git 公共目录，接收端再次核对事件 `cwd`
 的仓库身份。其他项目不记录。省略 `--scope user` 时只写入主目录的
 `.codex/hooks.json`，部分客户端不会在关联 worktree 内加载它。两种方式选一种即可。
 安装器固定本机 Node、CLI、外部目录和仓库身份，配置文件不要提交。迁移安装或
@@ -33,7 +34,7 @@ loopforge codex status --scope user --product-id web
 
 每轮请求对应一条运行记录，以线程摘要关联多轮。同一轮重复开始不会覆盖基线。
 正常结束标记 `recorded`，中断标记 `cancelled`；没有收到结束事件的轮次保持
-`open`。`codex` 字段只包含输入、回复的 UTF-8 字节数和结束事件，不读取历史
+`open`。`codex` 字段包含输入、回复的 UTF-8 字节数、结束事件和已应用的检查摘要，不读取历史
 对话文件，也不记录模型判断或工具命令。普通轮次不能判定测试是否通过；
 要关联验证结果，在同一线程中调用 Loopforge 运行验证，按 `sessionId` 查询。
 
@@ -76,7 +77,7 @@ SHA-256 摘要、`runId`。使用同一 ID 可关联多次运行。使用不含�
   Git 的 XY 状态，`??` 表示未跟踪，`clean` 表示原有修改已消失。
 - `attempts` 记录各轮结果，`repairs` 用 `iteration` 关联引发修复的轮次，并列出
   文件、补丁摘要与已通过的检查。原有补丁归档和验证证据仍独立存放。
-- 每次快照最多记录 500 个路径。`incomplete` 表示截断或提交差异不可用，
+- 临时基线最多对比 5,000 个已有改动路径，最终报告最多记录本轮变化的 500 个路径。`incomplete` 表示截断或提交差异不可用，
   `unavailable` 表示无法获取 Git 快照。旧记录仅在原目录显示，标为 `legacy`。
 
 快照排除 Git 忽略的未跟踪文件、子模块及 `.env`、`.mcp.json`、私钥等常见敏感
@@ -141,7 +142,43 @@ Codex 需先审核钩子。暂停、中断及只读查询不触发。自动生�
 新增样本不会覆盖已审核、拒绝或回滚的候选。`--limit` 限制本批新增数，默认 20；
 `skipped` 分别统计已有、无效、受保护、超过配额和留待下一批的任务。
 
-生成只创建 `proposed` 任务，不运行任务里的文字、不修改业务代码、不自动晋级。
+`propose` 和 `auto on` 只创建 `proposed` 任务，不运行任务里的文字、不修改业务代码、不自动晋级。
+
+## 自动 RSI
+
+使用与钩子一致的产品 ID 和状态目录。以下示例对应前面的 `web`；省略产品参数时均为 `default`。
+
+```sh
+loopforge evolve auto full --product-id web
+loopforge evolve status --product-id web --json
+loopforge session list --product-id web --scenario codex-turn --json
+```
+
+`full` 在会话结束后处理现有和新增候选。它只自动晋级低风险 `moduleSmoke` 规则。
+同一模块在三个独立会话中发生变更时，用较早的两个会话提取反复变动的文件类别，
+保留第三个会话做独立检验。回放、留出（含模块外对照）、变异检查各采样三次，
+需要全部通过，且检查的路径条目和元数据字节数不能超出预算。样本不完整时推迟，
+评估失败则拒绝。涉及高风险目标的任务保留人工审核，其他操作由外部运行方处理。
+钩子不会执行仓库脚本、加载 `LOOPFORGE_RUNNER` 或修改业务文件。
+
+确认 `result.sessionEvolution.autoMode` 为 `full`，再看 `activeVersion` 和候选的
+`evaluations`。晋级后，后续 Codex `Stop` 按活动版本及其父版本检查匹配的模块，
+在 `records[].codex.checks` 记录版本、检查数和问题码。未解决冲突、文件类型变化、
+路径大小写冲突或常见类别文件净减少等会产生提示。检查只基于 Git 元数据，
+不改变 `recorded` 裁决，也不能替代应用测试。可在外部状态目录 `journal/events.jsonl`
+按 `runId` 核对 `evolve:propose`、`evolve:auto` 和 `evolve:apply`。
+
+```sh
+loopforge evolve rollback --product-id web --candidate <rsi-id>
+loopforge evolve auto off --product-id web
+loopforge codex remove --scope user --product-id web
+```
+
+三个命令分别用于回滚最新规则、停止自动执行和应用规则、移除采集钩子。关闭自动执行仍会记录
+会话。更换客户端、用户目录或命令后应重新核对信任；已打开的客户端如无事件，请重载后再试。
+
+## 使用外部运行方执行候选
+
 在受信的运行方提供实现和实测指标后，先检查执行计划：
 
 ```sh

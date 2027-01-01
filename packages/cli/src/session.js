@@ -9,6 +9,9 @@ const { error, runPath } = require('./state');
 const exec = promisify(execFile);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const maxFiles = 500;
+// An existing dirty checkout can contain many more files than a single
+// turn changes. Bound the transient baseline separately from the report.
+const maxBaseline = 5000;
 const sensitive = /(?:^|\/)(?:\.env(?:\..*)?|\.mcp\.json|\.harness-rsi|\.npmrc|\.netrc|\.ssh|id_rsa|id_ed25519|credentials?(?:\..*)?|secrets?(?:\..*)?|[^/]+\.(?:pem|key|p12|pfx))(?:\/|$)/i;
 
 async function git(root, ...args) {
@@ -28,19 +31,25 @@ async function snapshot(root) {
       '--no-renames','--untracked-files=all','--ignore-submodules=all','-z')).split('\0');
     const oid = rows.find(row=>row.startsWith('# branch.oid '))?.slice(13);
     if (!oid) return {unavailable:true};
-    const dirty = [];
+    const entries = [];
     let truncated = false;
     for (const row of rows) {
       if (!row || row.startsWith('#')) continue;
       const fields = row[0] === '1' ? 8 : row[0] === 'u' ? 10 : 1;
       const name = row.split(' ').slice(fields).join(' ');
       if (!name || sensitive.test(name)) continue;
-      if (dirty.length === maxFiles) { truncated = true; break; }
-      const stat = await fs.lstat(path.join(root,name),{bigint:true}).catch(e=>{
-        if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
-      });
-      const status = row[0] === '?' ? '??' : row.slice(2,4);
-      dirty.push([name,status,hash(`${row}\0${stat?.size}:${stat?.mtimeNs}`)]);
+      if (entries.length === maxBaseline) { truncated = true; break; }
+      entries.push({name,row});
+    }
+    const dirty = [];
+    for (let i=0; i<entries.length; i+=32) {
+      dirty.push(...await Promise.all(entries.slice(i,i+32).map(async ({name,row})=>{
+        const stat = await fs.lstat(path.join(root,name),{bigint:true}).catch(e=>{
+          if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+        });
+        const status = row[0] === '?' ? '??' : row.slice(2,4);
+        return [name,status,hash(`${row}\0${stat?.size}:${stat?.mtimeNs}`)];
+      })));
     }
     return {head:oid === '(initial)' ? null : oid,dirty,truncated};
   } catch { return {unavailable:true}; }
@@ -61,13 +70,17 @@ async function changes(root, before) {
   let incomplete = before.truncated || after.truncated;
   if (before.head !== after.head) {
     try {
-      const output = before.head && after.head
-        ? await git(root,'diff','--no-ext-diff','--no-textconv','--no-renames','--name-only','-z',before.head,after.head,'--')
+      const compare = before.head && after.head;
+      const output = compare
+        ? await git(root,'diff','--no-ext-diff','--no-textconv','--no-renames','--name-status','-z',before.head,after.head,'--')
         : await git(root,'ls-tree','-r','--name-only','-z',after.head);
-      for (const name of output.split('\0')) {
+      const fields = output.split('\0');
+      for (let i=0; i<fields.length;) {
+        const status = compare ? fields[i++] : 'A';
+        const name = fields[i++];
         if (!name || sensitive.test(name)) continue;
         if (files.size >= maxFiles && !files.has(name)) { incomplete = true; break; }
-        files.set(name,{path:name,...files.get(name),committed:true});
+        files.set(name,{path:name,status,...files.get(name),committed:true});
       }
     } catch { incomplete = true; }
   }
@@ -172,4 +185,4 @@ async function list(paths, scope, options) {
     outcomes:Object.fromEntries(outcomes),failures:Object.fromEntries(failures),records:records.slice(offset)};
 }
 
-module.exports = {start,observe,finish,list,history};
+module.exports = {start,observe,finish,list,history,record};

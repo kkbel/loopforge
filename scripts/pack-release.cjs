@@ -138,7 +138,7 @@ function build(temp,out,sourceSha,{dirty=false,version,worktreePin}={}) {
   mkdir(join(stage,"bin"));
   fs.writeFileSync(join(stage,"bin","loopforge.cjs"),`#!/usr/bin/env node\nrequire('@loopforge/cli').main().then(code=>{process.exitCode=code});\n`,{mode:0o755});
   const guides = ["acceptance","evolution","mcp","mini-program","release","resource-lifecycle","review-2",
-    "seeding","session","supplement-implementation","verifier-isolation","virtual-shell","web-runner"];
+    "seeding","session","development-sessions","supplement-implementation","verifier-isolation","virtual-shell","web-runner"];
   for (const file of ["LICENSE","README.md","SECURITY.md","presets","packages/verifier/README.md",
     ...guides.map(name=>`docs/${name}.md`)]) {
     if (fs.existsSync(join(source,file))) fs.cpSync(join(source,file),join(stage,file),{recursive:true});
@@ -148,7 +148,11 @@ function build(temp,out,sourceSha,{dirty=false,version,worktreePin}={}) {
   if (!verifierSha || (worktreePin !== undefined && verifierSha !== worktreePin)) {
     throw Error("Packaged evaluator does not match the trusted verifier pin");
   }
-  const npmPack = execFileSync("npm",["pack","--ignore-scripts","--pack-destination",out],{
+  // npm.cmd requires a command interpreter. Run npm's JS entry directly on
+  // Windows so paths (including the destination) never become shell input.
+  const npmArgs = ["pack","--ignore-scripts","--pack-destination",out];
+  if (process.platform === "win32") npmArgs.unshift(join(path.dirname(process.execPath),"node_modules","npm","bin","npm-cli.js"));
+  const npmPack = execFileSync(process.platform === "win32" ? process.execPath : "npm",npmArgs,{
     cwd:stage,encoding:"utf8",windowsHide:true,maxBuffer:8*1024*1024
   }).trim().split(/\r?\n/).filter(Boolean).pop();
   if (!npmPack || !/\.tgz$/.test(npmPack)) throw Error("npm pack did not produce a tarball");
