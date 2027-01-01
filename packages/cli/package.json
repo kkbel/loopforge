@@ -21,6 +21,7 @@
     "@loopforge/mini-program-runner": "workspace:*",
     "@loopforge/orchestrator": "workspace:*",
     "@loopforge/verifier": "workspace:*",
+    "@loopforge/web-runner": "workspace:*",
     "@loopforge/evolution-engine": "workspace:*",
     "@loopforge/resource-manager": "workspace:*"
   }

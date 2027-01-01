@@ -13,6 +13,12 @@ function requireFact(condition, code) {
   if (!condition) throw new Error(code);
 }
 
+function commandExpectation(value) {
+  return value && typeof value === "object" && !Array.isArray(value) &&
+    value.type === "command" && typeof value.command === "string" && value.command.trim() &&
+    Number.isInteger(value.exitCode) && value.exitCode === 0;
+}
+
 function read(root, ...parts) {
   const file = path.join(root, ...parts);
   const info = fs.lstatSync(file);
@@ -81,18 +87,41 @@ function evaluate({ trustRoot, artifactRoot, verifierSha, manifestSha, binding }
     manifest.sourceSha === sourceSha && manifest.buildId === buildId && manifest.evidenceLevel === evidenceLevel &&
     manifest.productId===binding.productId &&
     artifactDigests.length > 0 && equal(manifest.artifactDigests, artifactDigests.sort()), "VERIFIER_BINDING_MISMATCH");
+  const command = commandExpectation(manifest.expected);
+  if (manifest.expected?.type === "command") requireFact(command, "VERIFIER_MANIFEST_INVALID");
   const scenarios = manifest.expected.scenarios;
   const remaining = scenarios && new Set(Object.keys(scenarios));
   if (scenarios) requireFact(isRecord(scenarios) && remaining.size === artifactDigests.length &&
     text(binding.productId), "VERIFIER_SCENARIO_MISMATCH");
   const results = artifactDigests.map(digest => {
     const observed = readEvidence(artifactRoot,digest,binding);
+    if (command) {
+      return {
+        command: observed.kind === "command" &&
+          observed.command === manifest.expected.command &&
+          observed.exitCode === manifest.expected.exitCode &&
+          observed.status === "passed",
+      };
+    }
     if (!scenarios) return evaluateLayers(observed,manifest.expected);
     requireFact(remaining.delete(observed.scenarioId), "VERIFIER_SCENARIO_MISMATCH");
     const expected = scenarios[observed.scenarioId];
     requireFact(isRecord(expected) && text(expected.route), "VERIFIER_SCENARIO_MISMATCH");
     return evaluateLayers(observed,expected);
   });
+  if (command) {
+    const layers = { command: results.every(result => result.command) };
+    if (!layers.command) {
+      return { verdict: "fail", signed: false, layers, failureCodes: ["VERIFIER_LAYER_FAILED"], errorCode: "VERIFIER_LAYER_FAILED" };
+    }
+    const key = crypto.createPrivateKey(read(trustRoot, "signer.pem"));
+    requireFact(key.asymmetricKeyType === "ed25519", "VERIFIER_SIGNER_INVALID");
+    const body = {
+      schemaVersion: "1.0", verdict: "pass", signed: true, ...binding, manifestSha, verifierSha, layers, failureCodes: [],
+    };
+    const signature = crypto.sign(null, Buffer.from(JSON.stringify(body)), key).toString("base64");
+    return { ...body, signature };
+  }
   const layers = Object.fromEntries(Object.keys(results[0]).map(name => [name, results.every(result => result[name])]));
   if (!Object.values(layers).every(Boolean)) {
     return { verdict: "fail", signed: false, layers, failureCodes: ["VERIFIER_LAYER_FAILED"], errorCode: "VERIFIER_LAYER_FAILED" };

@@ -88,6 +88,62 @@ test('a new CLI process resumes at verification without replaying the runner',as
   assert.equal(fs.readFileSync(calls,'utf8'),'x');
   assert.equal(invoke(2,'resume','--run','continuation').errorCode,'RUN_FINALIZED');
 });
+test('external JSON config is checked before leasing and never loaded from the checkout',async t=>{
+  const {invoke,env}=await fixture(t);
+  env.LOOPFORGE_RUNNER=path.join(path.dirname(env.LOOPFORGE_RUNNER),'operator.json');
+  const page={id:'home',route:'/',marker:'Catalog'};
+  const write = changes => fs.writeFileSync(env.LOOPFORGE_RUNNER,JSON.stringify({
+    schemaVersion:1,scenarioRunners:[{productId:'default',scenario:'catalog',
+      staticWeb:{executable:process.execPath,roots:[{root:'public'}],pages:[page],...changes}}],
+  }));
+  write({});
+  const project=invoke(0,'doctor','--scenario','catalog').checks.project;
+  assert.deepEqual(project.hooks,{prepareWorktree:true,run:true});
+  for (const bad of [{roots:[{root:'../public'}]},{components:[{root:'C:\\web'}]},
+    {pages:[page,page]},{pages:[{...page,route:'//example.org/'}]},{runner:'x.cjs'}]) {
+    write(bad);
+    assert.equal(invoke(2,'run','--scenario','catalog').errorCode,'INVALID_STATIC_WEB_CONFIG');
+  }
+  env.LOOPFORGE_RUNNER=path.join(path.dirname(env.LOOPFORGE_RUNNER),'repo','operator.json');
+  write({});
+  assert.equal(invoke(2,'run','--scenario','catalog').errorCode,'INVALID_RUNNER_PATH');
+  assert.deepEqual(fs.readdirSync(path.join(env.LOOPFORGE_STATE_ROOT,'runs')),[]);
+});
+test('external scenario runners dispatch by product and checkpoint without a checkout profile',async t=>{
+  const {invoke,env,calls,publicKey} = await fixture(t);
+  fs.appendFileSync(env.LOOPFORGE_RUNNER,`
+    const record = phase => require('node:fs').appendFileSync(${JSON.stringify(calls)},phase);
+    const other = {run:()=>record('wrong')};
+    exports.scenarioRunners = [
+      {productId:'other',scenario:'home',runner:other},
+      {productId:'default',scenario:'store',runner:other},
+      {productId:'default',scenario:'home',runner:{
+        prepareWorktree:()=>{record('prepare');return {ok:true};},
+        buildSurface:()=>{record('build');return {ok:true};},
+        run:exports.run, privateSetting:'operator-secret',
+      }},
+    ];
+  `);
+  const info = invoke(0,'doctor','--scenario','home').checks.project;
+  assert.deepEqual(info.hooks,{prepareWorktree:true,run:true});
+  assert.equal(info.scenarios.length,3);
+  assert.doesNotMatch(JSON.stringify(info),/operator-secret/);
+  for (const args of [[],['--scenario','constructor'],['--scenario','home','--product-id','unknown']]) {
+    assert.equal(invoke(2,'run',...args).errorCode,'SCENARIO_RUNNER_NOT_FOUND');
+  }
+  assert.deepEqual(fs.readdirSync(path.join(env.LOOPFORGE_STATE_ROOT,'runs')),[]);
+  assert.equal(fs.existsSync(calls),false);
+  invoke(0,'bootstrap','--run','configured','--scenario','home');
+  assert.equal(invoke(2,'build-surface','--run','configured','--scenario','store').errorCode,'SCENARIO_MISMATCH');
+  invoke(0,'build-surface','--run','configured');
+  invoke(130,'run','--run','configured','--pause-before-verdict');
+  assert.equal(invoke(2,'resume','--run','configured','--scenario','store').errorCode,'SCENARIO_MISMATCH');
+  const resumed = invoke(0,'resume','--run','configured');
+  assert.equal(verifyVerdict(resumed.run.result.verdict,publicKey),true);
+  assert.equal(fs.readFileSync(calls,'utf8'),'buildpreparex');
+  fs.appendFileSync(env.LOOPFORGE_RUNNER,'exports.scenarioRunners.push(exports.scenarioRunners[0]);');
+  assert.equal(invoke(2,'run','--scenario','home').errorCode,'DUPLICATE_SCENARIO_RUNNER');
+});
 test('auto proposals are product scoped; evaluation uses operator measurements and rejects absent gates',async t=>{
   const {invoke,env} = await fixture(t);
   const scope = ['--product-id','web'];
@@ -144,9 +200,16 @@ test('live H5 resume pins the policy across processes and freezes only the cold 
   }
   const warm=await capture(3091),cold=await capture(3092);
   fs.writeFileSync(env.LOOPFORGE_RUNNER,`
-    exports.run=()=>(${JSON.stringify(warm)});
-    exports.cleanContext=()=>({cleanContext:true,hardReload:true,observation:${JSON.stringify(cold)}});
+    const runner = {
+      run:()=>(${JSON.stringify(warm)}),
+      cleanContext:()=>({cleanContext:true,hardReload:true,observation:${JSON.stringify(cold)}}),
+    };
+    exports.scenarioRunners=[
+      {productId:'demo',scenario:'profile',runner,livePolicySha:'${frozen.manifestSha}'},
+      {productId:'demo',scenario:'other',runner,livePolicySha:'0'.repeat(64)},
+    ];
   `);
+  assert.equal(invoke(2,'run','--product-id','demo','--scenario','other').errorCode,'SCENARIO_POLICY_MISMATCH');
   const {run}=invoke(130,'loop','--product-id','demo','--scenario','profile','--pause-before-verdict');
   assert.deepEqual(run.pending,cold);
   assert.equal(fs.existsSync(manifest),false);
