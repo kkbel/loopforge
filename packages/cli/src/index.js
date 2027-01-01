@@ -11,6 +11,7 @@ const { analyzeSessions } = require('@loopforge/evolution-engine');
 const { evolve,afterSession } = require('./evolve');
 const { miniGate, validateBuilds } = require('./compile-gate');
 const { selectRunner, describeRunners } = require('./scenario-runners');
+const { readStaticOperator } = require('./static-web');
 const fs = require('node:fs/promises');
 const state = require('./state');
 const sessions = require('./session');
@@ -190,6 +191,7 @@ function operatorModule(paths) {
   if ([paths.repoRoot,paths.stateRoot,paths.artifactRoot].some(dir=>state.isWithin(state.canonical(dir),resolved))) {
     throw error('INVALID_RUNNER_PATH');
   }
+  if (path.extname(resolved) === '.json') return readStaticOperator(resolved);
   return require(resolved);
 }
 

@@ -88,6 +88,27 @@ test('a new CLI process resumes at verification without replaying the runner',as
   assert.equal(fs.readFileSync(calls,'utf8'),'x');
   assert.equal(invoke(2,'resume','--run','continuation').errorCode,'RUN_FINALIZED');
 });
+test('external JSON config is checked before leasing and never loaded from the checkout',async t=>{
+  const {invoke,env}=await fixture(t);
+  env.LOOPFORGE_RUNNER=path.join(path.dirname(env.LOOPFORGE_RUNNER),'operator.json');
+  const page={id:'home',route:'/',marker:'Catalog'};
+  const write = changes => fs.writeFileSync(env.LOOPFORGE_RUNNER,JSON.stringify({
+    schemaVersion:1,scenarioRunners:[{productId:'default',scenario:'catalog',
+      staticWeb:{executable:process.execPath,roots:[{root:'public'}],pages:[page],...changes}}],
+  }));
+  write({});
+  const project=invoke(0,'doctor','--scenario','catalog').checks.project;
+  assert.deepEqual(project.hooks,{prepareWorktree:true,run:true});
+  for (const bad of [{roots:[{root:'../public'}]},{components:[{root:'C:\\web'}]},
+    {pages:[page,page]},{pages:[{...page,route:'//example.org/'}]},{runner:'x.cjs'}]) {
+    write(bad);
+    assert.equal(invoke(2,'run','--scenario','catalog').errorCode,'INVALID_STATIC_WEB_CONFIG');
+  }
+  env.LOOPFORGE_RUNNER=path.join(path.dirname(env.LOOPFORGE_RUNNER),'repo','operator.json');
+  write({});
+  assert.equal(invoke(2,'run','--scenario','catalog').errorCode,'INVALID_RUNNER_PATH');
+  assert.deepEqual(fs.readdirSync(path.join(env.LOOPFORGE_STATE_ROOT,'runs')),[]);
+});
 test('external scenario runners dispatch by product and checkpoint without a checkout profile',async t=>{
   const {invoke,env,calls,publicKey} = await fixture(t);
   fs.appendFileSync(env.LOOPFORGE_RUNNER,`

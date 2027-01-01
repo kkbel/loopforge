@@ -46,9 +46,8 @@ invent a root build or test command when the project has no such script.
 `loopforge.project.json` extends that description for projects that do not have
 a package manifest, or whose build commands do not follow a standard script
 name. It is used for detection and profile generation. The core never executes
-commands from a checkout by itself; the operator-owned adapter must explicitly
-pin the component list and call `createCompositeAdapter()` (or implement its
-own hook).
+commands from this description by itself. Pin the components in an external
+static web configuration or an operator module.
 
 ## Worktree lifecycle
 
@@ -103,7 +102,7 @@ project requires a desktop tool, a private registry, a service fixture or a
 native runtime.
 
 The scenario and candidate checkout cannot select executable adapter code.
-`LOOPFORGE_RUNNER` must point to an operator-owned module outside the project,
+`LOOPFORGE_RUNNER` must point to an operator-owned module or JSON file outside the project,
 state and artifact roots.
 
 This keeps the project contract portable while keeping execution policy with
@@ -159,6 +158,57 @@ verification, an entry may include `livePolicySha` set to the reviewed
 policy's `manifestSha`. This checks the operator's environment pin before
 dispatch; it does not load a policy or enable signing. Keep setting the
 [live verifier environment](verifier-isolation.md) from the trusted launcher.
+
+## Static web scenarios without a JavaScript adapter
+
+For anonymous pages, save a configuration like this in an external file
+named `catalog.json`. Set `executable` to the absolute path of a local
+Chromium executable. Omit `components` entirely for a site with committed
+static files and set `roots` to its public directory.
+
+```json
+{
+  "schemaVersion": 1,
+  "scenarioRunners": [{
+    "productId": "demo",
+    "scenario": "catalog",
+    "staticWeb": {
+      "executable": "/path/to/chromium",
+      "components": [{"root": "web", "install": "npm ci", "build": "npm run build"}],
+      "roots": [{"root": "web/dist"}],
+      "pages": [{"id": "home", "route": "/", "marker": "Catalog", "required": ["main"]}]
+    }
+  }]
+}
+```
+
+```sh
+export LOOPFORGE_RUNNER="$HOME/.local/share/loopforge/adapters/catalog.json"
+loopforge doctor --product-id demo --scenario catalog --json
+LOOPFORGE_INSTALL_DEPS=1 loopforge run --product-id demo --scenario catalog --pause-before-verdict
+```
+
+`doctor` checks the configuration without running commands. The run above
+pauses after capture (exit 130); it does not issue a verdict. Use the same
+external verification policy and `livePolicySha` as for a module. For projects
+with a mini-program, `staticWeb.baselineCommit` sets the full Git commit ID
+used for change detection. It does not select the checkout. If changes require
+a native build, use a module with a `buildSurface` hook.
+
+Components run in order in a leased, detached worktree. Both commands are
+optional. An `install` command requires `LOOPFORGE_INSTALL_DEPS=1`; `build`
+runs whenever declared. Only use trusted projects and commands: both can run
+project code. Arguments split on whitespace without shell expansion. Set
+`staticWeb.timeoutMs` to override the per-command timeout. Ignore generated
+output in Git: changed tracked files or new untracked files block capture.
+
+Use worktree-relative paths with `/` separators (`.` is allowed for a
+component root). For a route alias, add e.g. `"routes": [{"route": "/home",
+"file": "web/dist/index.html"}]` inside `staticWeb`. The file must be under
+a declared root. `prefix`, `symlinkRoots`, `exclude` and `fallbacks` follow
+the mapping below. Each page needs a unique ID, a local route and visible
+marker text. `selector` scopes the marker and `required` lists additional
+CSS selectors. Cold capture repeats these checks with a hard reload.
 
 ## Multiple web surfaces
 

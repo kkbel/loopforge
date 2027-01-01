@@ -137,7 +137,7 @@ function build(temp,out,sourceSha,{dirty=false,version,worktreePin}={}) {
     dependencies:versions,bundleDependencies:Object.keys(versions)});
   mkdir(join(stage,"bin"));
   fs.writeFileSync(join(stage,"bin","loopforge.cjs"),`#!/usr/bin/env node\nrequire('@loopforge/cli').main().then(code=>{process.exitCode=code});\n`,{mode:0o755});
-  const guides = ["acceptance","evolution","mcp","mini-program","release","resource-lifecycle","review-2",
+  const guides = ["acceptance","evolution","mcp","mini-program","project-adapters","release","resource-lifecycle","review-2",
     "seeding","session","supplement-implementation","verifier-isolation","virtual-shell","web-runner"];
   for (const file of ["LICENSE","README.md","SECURITY.md","presets","packages/verifier/README.md",
     ...guides.map(name=>`docs/${name}.md`)]) {

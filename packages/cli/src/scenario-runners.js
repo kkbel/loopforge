@@ -1,4 +1,5 @@
 const {error} = require('./state');
+const {staticEntry} = require('./static-web');
 
 const name = value => typeof value === 'string' && value.length > 0 && value === value.trim();
 const hooks = runner => ({
@@ -13,7 +14,8 @@ function registry(operator) {
   if (entries === undefined) return;
   if (!Array.isArray(entries) || !entries.length) throw error('INVALID_SCENARIO_RUNNERS');
   const seen = new Set();
-  for (const entry of entries) {
+  return entries.map(value => {
+    const entry = value?.staticWeb === undefined ? value : staticEntry(value);
     const {productId, scenario, runner, livePolicySha} = entry ?? {};
     if (!name(productId) || !name(scenario) || typeof runner?.run !== 'function' ||
         ['prepareWorktree','cleanContext','ensureSession','buildSurface'].some(key =>
@@ -25,8 +27,8 @@ function registry(operator) {
     const key = JSON.stringify([productId,scenario]);
     if (seen.has(key)) throw error('DUPLICATE_SCENARIO_RUNNER');
     seen.add(key);
-  }
-  return entries;
+    return entry;
+  });
 }
 
 function selectRunner(operator, {productId = 'default', scenario}, entries = registry(operator)) {
