@@ -125,6 +125,41 @@ leased loopback port without an API proxy. Use the [anonymous Chrome suite](web-
 for `run()` and `cleanContext()`. Restrict the scenario and product to the
 operator's known values. `doctor` reports hook availability, not a verdict.
 
+## One external runner for several scenarios
+
+Set `LOOPFORGE_RUNNER` once to a trusted module outside the checkout. It can
+export a list of adapters instead of implementing a single `run()` hook:
+
+```js
+// In the operator's directory, alongside the two adapters.
+exports.scenarioRunners = [
+  { productId: "demo", scenario: "sign-in", runner: require("./accounts.cjs") },
+  { productId: "demo", scenario: "catalog", runner: require("./store.cjs") },
+];
+```
+
+```sh
+loopforge doctor --json
+loopforge doctor --product-id demo --scenario catalog --json
+loopforge run --product-id demo --scenario catalog --pause-before-verdict
+```
+
+`checks.project.scenarios` lists the registered pairs and available hooks.
+A valid registry supplies the runtime configuration even in a new worktree
+without a generated profile. Each entry requires a `run` function. The CLI
+matches the product (default: `default`) and scenario exactly before leasing
+resources. Missing or duplicate pairs fail without falling back to another
+runner. `resume` uses the saved pair. `build-surface` and `ensure-h5-session`
+also use that pair when given a run ID.
+
+Declare preparation, resource kinds, build checks, retries and cold capture
+on the selected adapter. Keep `quotas`, `resourceProvider` and `inspectSafety`
+on the outer module so cleanup uses the same resource manager. For live
+verification, an entry may include `livePolicySha` set to the reviewed
+policy's `manifestSha`. This checks the operator's environment pin before
+dispatch; it does not load a policy or enable signing. Keep setting the
+[live verifier environment](verifier-isolation.md) from the trusted launcher.
+
 ## Multiple web surfaces
 
 A project does not need to produce one directory or one URL space for every

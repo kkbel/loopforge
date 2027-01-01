@@ -10,6 +10,7 @@ const { Verifier, LivePolicyVerifier, sha256 } = require('@loopforge/verifier');
 const { analyzeSessions } = require('@loopforge/evolution-engine');
 const { evolve,afterSession } = require('./evolve');
 const { miniGate, validateBuilds } = require('./compile-gate');
+const { selectRunner, describeRunners } = require('./scenario-runners');
 const fs = require('node:fs/promises');
 const state = require('./state');
 const sessions = require('./session');
@@ -26,17 +27,18 @@ async function doctor(options = {}) {
   let projectCheck;
   try {
     const projectDoctor = project.doctor(paths.repoRoot);
-    let configuredRunner = {};
+    let configuredRunner = {hooks:{prepareWorktree:false,run:false}};
     let runnerError;
     try {
-      configuredRunner = operatorModule(paths);
+      configuredRunner = describeRunners(operatorModule(paths),options);
     } catch (error) {
       runnerError = { code: error.code || 'INVALID_RUNNER_PATH', message: error.message };
     }
-    const hasPrepareWorktree = typeof configuredRunner.prepareWorktree === 'function';
-    const hasRun = typeof configuredRunner.run === 'function';
+    const {prepareWorktree:hasPrepareWorktree,run:hasRun} = configuredRunner.hooks;
+    const projectErrors = projectDoctor.errors.filter(item =>
+      !(configuredRunner.scenarios && item.code === 'PROFILE_INVALID'));
     const warnings = [...projectDoctor.warnings];
-    if (projectDoctor.project.needsAdapter && hasPrepareWorktree) {
+    if (projectDoctor.project.needsAdapter && (hasPrepareWorktree || configuredRunner.scenarios)) {
       const index = warnings.findIndex(item => item.code === 'PROJECT_ADAPTER_REQUIRED');
       if (index >= 0) warnings.splice(index, 1);
       if (!hasRun) warnings.push({
@@ -45,15 +47,15 @@ async function doctor(options = {}) {
       });
     }
     projectCheck = {
-      ok: projectDoctor.errors.length === 0 && !runnerError,
+      ok: projectErrors.length === 0 && !runnerError,
       layout: projectDoctor.project.layout,
       adapter: projectDoctor.project.adapter,
       needsAdapter: projectDoctor.project.needsAdapter,
       configPath: projectDoctor.project.configPath,
       runnerConfigured: Boolean(process.env.LOOPFORGE_RUNNER),
-      hooks: { prepareWorktree: hasPrepareWorktree, run: hasRun },
+      ...configuredRunner,
       warnings,
-      errors: [...projectDoctor.errors, ...(runnerError ? [runnerError] : [])],
+      errors: [...projectErrors, ...(runnerError ? [runnerError] : [])],
     };
   } catch (e) {
     projectCheck = { ok: false, errors: [{ code: e.code || 'PROJECT_DETECT_FAILED', message: e.message }] };
@@ -80,12 +82,15 @@ function parseArgs(argv) {
   }
   return options;
 }
-async function bootstrap(paths, options) {
+function newRun(paths, options) {
   const runId = options.run ?? `run-${randomUUID()}`;
-  const run = { schemaVersion:'1.0', runId, taskId:options.task || runId, scenario:options.scenario || null,
+  return { schemaVersion:'1.0', runId, taskId:options.task || runId, scenario:options.scenario || null,
     productId:options.productId || 'default',
     repoRoot:state.canonical(paths.repoRoot), state:'prepare', iteration:0, events:[], evidenceLevel:'code-static',
     createdAt:new Date().toISOString(), finalized:false };
+}
+async function bootstrap(paths, options, run = newRun(paths,options)) {
+  const {runId} = run;
   run.session = await sessions.start(await namespace(paths,run.productId),runId,options);
   await writeRun(paths, run, true);
   await appendJournal(paths, { event:'bootstrap', runId });
@@ -145,15 +150,18 @@ function resources(paths, adapter = {}) {
 // Hooks receive only the operator's configuration and a scoped lease. Do not
 // forward their raw results: session state and build output can contain secrets.
 async function surface(command,paths,options) {
-  const adapter = operatorModule(paths);
+  const run = options.run ? await readRun(paths,options.run) : newRun(paths,options);
+  if (run.finalized) throw error('RUN_FINALIZED');
+  if (options.productId && options.productId !== run.productId) throw error('PRODUCT_MISMATCH');
+  if (options.scenario && run.scenario && options.scenario !== run.scenario) throw error('SCENARIO_MISMATCH');
+  const operator = operatorModule(paths);
+  const adapter = selectRunner(operator,run);
   const login = command === 'ensure-h5-session';
   const hook = login ? adapter.ensureSession : adapter.buildSurface;
   if (typeof hook !== 'function') throw error('HANDLER_MISSING');
-  const run = options.run ? await readRun(paths,options.run) : await bootstrap(paths,options);
-  if (run.finalized) throw error('RUN_FINALIZED');
-  if (options.productId && options.productId !== run.productId) throw error('PRODUCT_MISMATCH');
+  if (!options.run) await bootstrap(paths,options,run);
   const scope = await namespace(paths,run.productId);
-  const manager = resources(paths,adapter);
+  const manager = resources(paths,operator);
   const identity = {...scope,runId:run.runId,workerId:'surface'};
   const lease = await manager.acquire({identity,kinds:adapter.surfaceKinds?.length ? adapter.surfaceKinds : ['port'],
     metadata:{lockKey:`run:${run.runId}`,writer:!login}});
@@ -226,14 +234,18 @@ async function execute(command,paths,options) {
   const maxIterations = Number(options.maxIterations ?? (command === 'loop' ? 3 : 1));
   if (!Number.isSafeInteger(maxIterations) || maxIterations < 1 || maxIterations > 100) throw error('INVALID_BUDGET');
   if (command === 'resume' && !options.run) throw error('INVALID_RUN_ID');
-  const checkpoint = options.run ? await readRun(paths,options.run) : await bootstrap(paths,options);
+  const checkpoint = options.run ? await readRun(paths,options.run) : newRun(paths,options);
   if (checkpoint.finalized) throw error('RUN_FINALIZED');
   if (options.productId && options.productId !== checkpoint.productId) throw error('PRODUCT_MISMATCH');
   if (options.scenario && checkpoint.scenario && checkpoint.scenario !== options.scenario) throw error('SCENARIO_MISMATCH');
-  const revision = JSON.stringify(checkpoint);
+  const revision = options.run && JSON.stringify(checkpoint);
   checkpoint.scenario ??= options.scenario ?? null;
+  if (!options.run) await ensureLayout(paths);
   const verifier = verifierForRun(paths,checkpoint);
-  const adapter = operatorModule(paths);
+  const operator = operatorModule(paths);
+  const adapter = selectRunner(operator,checkpoint);
+  if (!options.run) await bootstrap(paths,options,checkpoint);
+  const expectedRevision = revision || JSON.stringify(checkpoint);
   const runner = typeof adapter.run === 'function' ? async context => {
     const request={...context,repoRoot:context.worktreeRoot ?? context.repoRoot ?? paths.repoRoot,
       stateRoot:paths.stateRoot,artifactRoot:paths.artifactRoot,
@@ -275,7 +287,7 @@ async function execute(command,paths,options) {
         HARNESS_WORKTREE_ID:context.worktreeId,
       }})
     : undefined;
-  const manager = resources(paths,adapter);
+  const manager = resources(paths,operator);
   const orchestrator = new Orchestrator({
     runner, prepareWorktreeRunner, cleanContextRunner, verifier, resourceManager:manager, maxIterations, repair:adapter.repair,budget:adapter.budget,
     checkpoint:async run => {
@@ -305,7 +317,7 @@ async function execute(command,paths,options) {
     pauseBeforeVerdict:options.pauseBeforeVerdict,
     repoRoot:paths.repoRoot, stateRoot:paths.stateRoot, artifactRoot:paths.artifactRoot,
     validateCheckpoint:async () => {
-      if (JSON.stringify(await readRun(paths,checkpoint.runId)) !== revision) throw error('CHECKPOINT_CHANGED');
+      if (JSON.stringify(await readRun(paths,checkpoint.runId)) !== expectedRevision) throw error('CHECKPOINT_CHANGED');
     },
     finalVerification:options.finalVerification,
     resourceMetadata:{lockKey:`run:${checkpoint.runId}`,writer:Boolean(adapter.repair || adapter.writer)},
