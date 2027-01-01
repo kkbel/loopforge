@@ -76,10 +76,47 @@ test("build ids are deterministic and include mapped bytes", async t => {
   assert.notEqual(await first.getBuildId(), await changed.getBuildId());
 });
 
-test("rejects symlinked roots and files", async t => {
+test("a build keeps its original bytes across same-size rewrites and mutable read results", async t => {
+  const {frontend} = await fixture(t);
+  const file = path.join(frontend, "assets", "app.js");
+  const options = {roots: [{root: frontend}], routes: [{route: "/alias.js", file}]};
+  await fs.writeFile(file, "a");
+  const map = await createStaticAssetMap(options);
+  const buildId = await map.getBuildId();
+  await fs.writeFile(file, "c");
+  const result = await map.read("/assets/app.js");
+  assert.equal(result.body.toString(), "a");
+  result.body.fill(0);
+  assert.equal((await map.read("/alias.js")).body.toString(), "a");
+  assert.equal((await map.read("/assets/app.js")).body.toString(), "a");
+  assert.equal(await map.getBuildId(), buildId);
+  const updated = await createStaticAssetMap(options);
+  assert.notEqual(await updated.getBuildId(), buildId);
+  assert.equal((await updated.read("/assets/app.js")).body.toString(), "c");
+});
+
+test("build identity includes normalized fallback targets and their matching priority", async t => {
+  const {frontend, review} = await fixture(t);
+  const roots = [{root: frontend, prefix: "/a"}, {root: review, prefix: "/b"}];
+  const map = (...targets) => createStaticAssetMap({
+    roots, fallbacks: targets.map(to => ({from: "/assets/", to})),
+  });
+  const a = await map("/a/assets/");
+  const b = await map("/b/assets/");
+  assert.notDeepEqual((await a.read("/assets/app.js")).body, (await b.read("/assets/app.js")).body);
+  assert.notEqual(await a.getBuildId(), await b.getBuildId());
+  assert.equal(await a.getBuildId(), await (await map("/a/assets")).getBuildId());
+  const ab = await map("/a/assets", "/b/assets");
+  const ba = await map("/b/assets", "/a/assets");
+  assert.equal((await ab.read("/assets/app.js")).path, "/a/assets/app.js");
+  assert.equal((await ba.read("/assets/app.js")).path, "/b/assets/app.js");
+  assert.notEqual(await ab.getBuildId(), await ba.getBuildId());
+});
+
+test("rejects linked roots and routes outside the declared roots", async t => {
   const fixtureRoot = await fixture(t);
   const linkedRoot = path.join(fixtureRoot.root, "linked-root");
-  await fs.symlink(fixtureRoot.frontend, linkedRoot, "dir");
+  await fs.symlink(fixtureRoot.frontend, linkedRoot, process.platform === "win32" ? "junction" : "dir");
   await assert.rejects(
     createStaticAssetMap({roots: [{root: linkedRoot}]}),
     {code: "STATIC_ASSET_SYMLINK"},
@@ -91,8 +128,19 @@ test("rejects symlinked roots and files", async t => {
     }),
     {code: "STATIC_ASSET_FILE"},
   );
+});
+
+test("serves file symlinks only from declared targets", async t => {
+  const fixtureRoot = await fixture(t);
   const linkedFile = path.join(fixtureRoot.review, "linked.js");
-  await fs.symlink(path.join(fixtureRoot.frontend, "assets", "app.js"), linkedFile);
+  try {
+    await fs.symlink(path.join(fixtureRoot.frontend, "assets", "app.js"), linkedFile);
+  } catch (error) {
+    if (process.platform === "win32" && error.code === "EPERM") {
+      return t.skip("Windows requires permission to create file symlinks");
+    }
+    throw error;
+  }
   await assert.rejects(
     createStaticAssetMap({roots: [{root: fixtureRoot.review}]}),
     {code: "STATIC_ASSET_SYMLINK"},

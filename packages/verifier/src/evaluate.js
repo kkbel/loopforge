@@ -87,8 +87,11 @@ function evaluate({ trustRoot, artifactRoot, verifierSha, manifestSha, binding }
     manifest.sourceSha === sourceSha && manifest.buildId === buildId && manifest.evidenceLevel === evidenceLevel &&
     manifest.productId===binding.productId &&
     artifactDigests.length > 0 && equal(manifest.artifactDigests, artifactDigests.sort()), "VERIFIER_BINDING_MISMATCH");
-  const command = commandExpectation(manifest.expected);
-  if (manifest.expected?.type === "command") requireFact(command, "VERIFIER_MANIFEST_INVALID");
+  const command = manifest.expected?.type === "command";
+  if (command) {
+    requireFact(evidenceLevel === "code-static" && !Object.hasOwn(manifest.expected, "scenarios") &&
+      commandExpectation(manifest.expected), "VERIFIER_MANIFEST_INVALID");
+  }
   const scenarios = manifest.expected.scenarios;
   const remaining = scenarios && new Set(Object.keys(scenarios));
   if (scenarios) requireFact(isRecord(scenarios) && remaining.size === artifactDigests.length &&
@@ -109,19 +112,6 @@ function evaluate({ trustRoot, artifactRoot, verifierSha, manifestSha, binding }
     requireFact(isRecord(expected) && text(expected.route), "VERIFIER_SCENARIO_MISMATCH");
     return evaluateLayers(observed,expected);
   });
-  if (command) {
-    const layers = { command: results.every(result => result.command) };
-    if (!layers.command) {
-      return { verdict: "fail", signed: false, layers, failureCodes: ["VERIFIER_LAYER_FAILED"], errorCode: "VERIFIER_LAYER_FAILED" };
-    }
-    const key = crypto.createPrivateKey(read(trustRoot, "signer.pem"));
-    requireFact(key.asymmetricKeyType === "ed25519", "VERIFIER_SIGNER_INVALID");
-    const body = {
-      schemaVersion: "1.0", verdict: "pass", signed: true, ...binding, manifestSha, verifierSha, layers, failureCodes: [],
-    };
-    const signature = crypto.sign(null, Buffer.from(JSON.stringify(body)), key).toString("base64");
-    return { ...body, signature };
-  }
   const layers = Object.fromEntries(Object.keys(results[0]).map(name => [name, results.every(result => result[name])]));
   if (!Object.values(layers).every(Boolean)) {
     return { verdict: "fail", signed: false, layers, failureCodes: ["VERIFIER_LAYER_FAILED"], errorCode: "VERIFIER_LAYER_FAILED" };

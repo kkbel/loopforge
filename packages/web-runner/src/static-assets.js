@@ -176,18 +176,21 @@ async function createStaticAssetMap({roots = [], routes = [], fallbacks = []} = 
   }
   resolvedFallbacks.sort((a, b) => b.from.length - a.from.length);
 
-  let buildId;
-  const getBuildId = async () => {
-    if (buildId) return buildId;
-    const hash = crypto.createHash("sha256");
-    for (const key of [...entries.keys()].sort()) {
-      const entry = entries.get(key);
-      const bytes = await fs.readFile(entry.file);
-      hash.update(key).update("\0").update(String(bytes.length)).update("\0").update(bytes);
+  // Snapshot each file once, even when multiple URLs point to it. Keep buffers
+  // private so neither a rebuild nor a caller can change an identified response.
+  const snapshot = new Map();
+  const hash = crypto.createHash("sha256");
+  hash.update(JSON.stringify(resolvedFallbacks)).update("\0");
+  for (const key of [...entries.keys()].sort()) {
+    const entry = entries.get(key);
+    if (!snapshot.has(entry.file)) {
+      snapshot.set(entry.file, await fs.readFile(entry.file));
     }
-    buildId = hash.digest("hex");
-    return buildId;
-  };
+    const bytes = snapshot.get(entry.file);
+    entries.set(key, Object.freeze({...entry, size: bytes.length}));
+    hash.update(JSON.stringify([key, entry.contentType, bytes.length])).update("\0").update(bytes);
+  }
+  const buildId = hash.digest("hex");
   const lookup = input => {
     const pathname = urlPath(input);
     const direct = entries.get(pathname);
@@ -205,11 +208,11 @@ async function createStaticAssetMap({roots = [], routes = [], fallbacks = []} = 
     entries: new Map(entries),
     fallbacks: resolvedFallbacks.map(item => ({...item})),
     lookup,
-    getBuildId,
+    async getBuildId() { return buildId; },
     async read(input) {
       const entry = lookup(input);
       if (!entry) return undefined;
-      return {...entry, body: await fs.readFile(entry.file)};
+      return {...entry, body: Buffer.from(snapshot.get(entry.file))};
     },
   };
 }

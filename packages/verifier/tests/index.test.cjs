@@ -89,25 +89,31 @@ test("isolated evaluator seals a static capture, verifiable with the independent
   assert.deepEqual(verdict.layers, claims);
 });
 
-test("isolated evaluator verifies a trusted command receipt without UI layers", async t => {
+async function commandFixture(t, evidenceLevel = "code-static", extraExpected = {}) {
   const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "loopforge-command-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const trustRoot = path.join(root, "operator");
   const artifactRoot = path.join(root, "evidence");
   fs.mkdirSync(trustRoot, { mode: 0o700 });
   const store = await new ArtifactStore(artifactRoot).init();
-  const binding = { sourceSha: "c".repeat(40), buildId: "verify-1", evidenceLevel: "code-static" };
-  const observation = { ...binding, kind: "command", command: "npm run verify", exitCode: 0, status: "passed" };
-  const { digest } = await store.put(JSON.stringify(observation));
+  const binding = { sourceSha: "c".repeat(40), buildId: "verify-1", evidenceLevel, productId: "web" };
+  const observation = { ...binding, kind: "command", command: "npm run verify", exitCode: 0, status: "passed",
+    ...(evidenceLevel === "h5-runtime" ? {url: "http://127.0.0.1/home"} : {}) };
+  const { digest } = await store.put(JSON.stringify(observation), {productId: binding.productId});
   const input = { ...binding, artifactDigests: [digest] };
   const manifest = createManifest({
     ...input,
-    expected: { type: "command", command: "npm run verify", exitCode: 0 },
+    expected: { type: "command", command: "npm run verify", exitCode: 0, ...extraExpected },
   });
   fs.writeFileSync(path.join(trustRoot, "manifest.json"), JSON.stringify(manifest));
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
   fs.writeFileSync(path.join(trustRoot, "signer.pem"), privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
   const verifier = new Verifier({ trustRoot, artifactRoot, manifestSha: manifest.manifestSha });
+  return { verifier, input, publicKey, store, observation };
+}
+
+test("isolated evaluator verifies a trusted command receipt without UI layers", async t => {
+  const { verifier, input, publicKey, store, observation } = await commandFixture(t);
   const verdict = verifier.run(input);
   assert.equal(verdict.verdict, "pass", JSON.stringify(verdict));
   assert.deepEqual(verdict.layers, { command: true });
@@ -116,6 +122,21 @@ test("isolated evaluator verifies a trusted command receipt without UI layers", 
   const failed = verifier.run({ ...input, artifactDigests: [tampered.digest] });
   assert.equal(failed.errorCode, "VERIFIER_BINDING_MISMATCH");
 });
+
+for (const [level, extra] of [
+  ["h5-runtime", {}],
+  ["code-static", {scenarios: {home: {route: "/home"}}}],
+]) {
+  test(`rejects ${level} command receipts with runtime or scenario expectations before signing`, async t => {
+    const { verifier, input, publicKey } = await commandFixture(t, level, extra);
+    const result = verifier.run(input);
+    assert.equal(result.verdict, "fail");
+    assert.equal(result.errorCode, "VERIFIER_MANIFEST_INVALID");
+    assert.equal(result.signed, false);
+    assert.equal(result.signature, undefined);
+    assert.equal(verifyVerdict(result, publicKey), false);
+  });
+}
 
 test("wrong origin, absent objects and tampering fail even with all positive claims", async t => {
   const { verifier, input, file } = await fixture(t);

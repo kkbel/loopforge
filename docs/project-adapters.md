@@ -234,8 +234,11 @@ const assets = await createStaticAssetMap({
 The map rejects traversal, directory roots that are symlinks, and undeclared
 symlink targets. `symlinkRoots` permits generated outputs that intentionally
 refer back to source assets, while `exclude` removes generated records such as
-timestamps from the build identity. The resulting `buildId` is therefore tied
-to served bytes and URL keys, not to a particular checkout path.
+timestamps from the build identity. The map snapshots each distinct file in
+memory once. The `buildId` covers the served bytes, URL keys, content types
+and normalized fallbacks in matching order (longest prefix first, then
+declaration order). Rebuild the map after a build changes; an existing map
+keeps serving its original bytes.
 
 Use `createStaticAssetHandler(map, { host })` for the loopback server. It
 accepts only `GET`, pins the expected `Host`, sets a no-store cache policy and
