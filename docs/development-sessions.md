@@ -154,7 +154,11 @@ loopforge evolve status --product-id web --json
 loopforge session list --product-id web --scenario codex-turn --json
 ```
 
-`full` 在会话结束后处理现有和新增候选。它只自动晋级低风险 `moduleSmoke` 规则。
+`full` 在会话结束后处理现有和新增候选。它只自动晋级低风险的模块检查 `moduleSmoke`
+和业务规则 `businessContract`。`on` 仍只生成原有任务；`off` 停止生成和应用。
+
+### 模块检查
+
 同一模块在三个独立会话中发生变更时，用较早的两个会话提取反复变动的文件类别，
 保留第三个会话做独立检验。回放、留出（含模块外对照）、变异检查各采样三次，
 需要全部通过，且检查的路径条目和元数据字节数不能超出预算。样本不完整时推迟，
@@ -167,6 +171,66 @@ loopforge session list --product-id web --scenario codex-turn --json
 路径大小写冲突或常见类别文件净减少等会产生提示。检查只基于 Git 元数据，
 不改变 `recorded` 裁决，也不能替代应用测试。可在外部状态目录 `journal/events.jsonl`
 按 `runId` 核对 `evolve:propose`、`evolve:auto` 和 `evolve:apply`。
+
+### 业务规则
+
+`full` 模式在 Codex `Stop` 时读取本轮改动的 JS/TS 测试和通过相对路径导入的具名函数。
+规则描述的是输入与期望结果之间的关系。钩子会用受限解释器复核示例，不执行项目模块、
+测试脚本、SQL 或网络调用。状态目录保存规范化的 `{input, expected}`、相对路径、函数名和
+文件摘要，不保存源码、测试描述或对话正文。请使用合成标识符，避免写入真实账号或交易信息。
+
+在同一仓库和产品下，用三个先后完成的独立 Codex 会话逐次扩充同一个测试文件，保留先前断言，
+保持目标实现不变。前两批用于学习和生成探针，第三批必须包含训练和探针都没见过的输入。
+每轮最多分析 8 个测试文件、12 个目标，每个文件最多读取 256 KiB，每个目标最多 64 个不同输入。
+同一输入有矛盾期望、动态生成测试或快照不完整时，不能把这些样例当作可靠证据。
+
+| 场景 | 从样例推导的关系 | 约束 |
+| --- | --- | --- |
+| 换算、有效期 | `scale` 或 `integerRange` | 整数倍换算或带相邻正反例的整数区间，最多补充 3 个区间内输入。 |
+| 订单状态迁移 | `decision.matrix`：当前状态和事件（或目标状态）对应的结果 | 只补已见两个轴上的空格。同行或同列至少有两个一致结果，且两个方向没有冲突时才推断。不能据此证明所有路径可达。 |
+| 跨表关联 | `sqlJoin`：例如订单、分配记录和退款记录必须同时匹配订单号及账号 | 至少两个不同的匹配样例，每组等值键都需要单独改动一个字段的反例。探针优先改变未测过的键。 |
+| 权限 | `decision.tree`：例如资源归属、角色列表是否包含所需权限 | 用字段相等、存在性、列表成员等条件分支；无法解释全部训练样本时不采用。 |
+| 支付条件 | `decision.tree`：例如可用余额扣除冻结额后能否覆盖应付额 | 整数差额比较需要等号边界样例。只检查本地决策，不能验证渠道回调、结算或真实扣款。 |
+
+以下为独立断言的**格式示例**，每行放在对应测试的回调中，单行不足以晋级。可使用
+Vitest/Jest 的 `expect`，或 `node:test` 和默认导入自 `node:assert/strict` 的 `assert`。
+直接传入字面量，避免循环、条件分支和动态参数。结构化输入使用小型对象、整数、布尔值、
+`null`、大写枚举符号或枚举数组；结果为布尔值或大写符号，可读取 `.allowed` 或 `.outcome`。
+
+```ts
+expect(toGrams(2)).toBe(2000)
+expect(transition({ state: 'PAID', event: 'SHIP' })).toBe('SHIPPED')
+assert.equal(authorize({ grants: ['READ'], required: 'WRITE' }).allowed, false)
+assert.equal(checkPayment({ balance: 120, held: 20, due: 100, owner: 'A', actor: 'A' }).outcome, 'ACCEPT')
+```
+
+跨表断言使用项目测试提供的 `relationalMatch` 适配器。通过相对路径分别具名导入适配器和
+目标查询函数，在 `async` 测试中使用以下形式。外层对象键为查询函数的参数名或 SQL 表别名，
+内层键为列名，值为小整数。测试项目独立负责实际查询及布尔结果的验证。
+
+```ts
+assert.equal(await relationalMatch(matchesOrder, {
+  batch: { id: 1, owner: 2 }, entry: { batch_id: 1, item_id: 3 },
+  item: { id: 3, owner: 2 }
+}), true)
+```
+
+`sqlJoin` 静态解析 `Prisma.sql` 的 `SELECT 1`、内连接及 `AND` 连接的等值条件，支持受限的
+同文件 `WHERE EXISTS` 包装。它判断一组候选行能否匹配，不计算聚合结果、空值三值逻辑或
+任意动态 SQL。决策解释器只支持有限的同步表达式、分支及同文件辅助函数，不跟踪跨服务流程。
+
+决策和跨表规则需生成 1–8 个探针。除冻结回放和留出检验外，样本还须识别三个实现变体，例如
+在内存中翻转分支或去掉一个关联条件。证据不足、模型推断冲突或无法有效变异时不晋级。
+在 `evolve status --json` 的 `result.sessionEvolution.candidates` 中查找
+`source: "business-analysis"`。查看 `behavior.rule.relation` 的 `kind` 及 `matrix`、`tree`
+或 `groups`，用 `cases` 和 `generatedCount` 区分观察样例与末尾的生成探针。
+
+后续轮次修改目标实现或对应测试时，先在当前工作树重放已晋级的规则，再学习。
+`session list --scenario codex-turn --json` 的 `records[].codex.checks` 包含目标、函数、版本、
+检查数量和失败数。结果不符报 `BUSINESS_CONTRACT_VIOLATION`；文件不可读或语法超出支持范围报
+`BUSINESS_CONTRACT_UNAVAILABLE`，不计作检查通过。这些提示不会修改代码、阻断会话或替代实际业务测试。
+
+### 回滚和停用
 
 ```sh
 loopforge evolve rollback --product-id web --candidate <rsi-id>

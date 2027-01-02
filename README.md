@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/kkbel/loopforge"><img src="https://img.shields.io/github/stars/kkbel/loopforge?style=flat&label=%E2%98%85&color=08C" alt="GitHub stars" /></a>
-  <img src="https://img.shields.io/badge/version-0.2.5-08C?style=flat" alt="Version 0.2.5" />
+  <img src="https://img.shields.io/badge/version-0.2.6-08C?style=flat" alt="Version 0.2.6" />
   <img src="https://img.shields.io/badge/license-MIT-08C?style=flat" alt="License: MIT" />
   <img src="https://img.shields.io/badge/Node.js-25-4493F8?style=flat" alt="Node.js 25" />
   <img src="https://img.shields.io/badge/pnpm-12.14.0-4493F8?style=flat" alt="pnpm 12.14.0" />
@@ -27,7 +27,7 @@ Loopforge 是一个开源的开发与验收 harness。它负责管理运行状�
 | 改进候选 | `evolve propose --plan` 预览候选；`evolve auto on` 在会话结束时按仓库和产品生成带证据、步骤与验收条件的任务。[操作说明](docs/development-sessions.md#生成改进候选) |
 | 改进执行 | `evolve execute --plan` 检查执行策略；`evolve execute --candidate <id>` 在隔离 worktree 中复现、修改、回归并归档补丁。 |
 | Codex 自动采集 | Windows 原生、macOS 和 Linux 可用 `codex install --scope user` 为一个仓库及关联 worktree 追加钩子，保留 Orca。需在 Codex 中审核新增命令。 |
-| 自动 RSI | `evolve auto full` 从独立会话中学习模块变更检查，经过回放、留出和变异测试后晋级，后续 Codex 轮次自动应用并记录告警。[配置和回滚](docs/development-sessions.md#自动-rsi) |
+| 自动 RSI | `evolve auto full` 从独立会话学习模块检查和业务规则。除数值换算和范围外，还能从受支持的测试断言推导订单状态迁移、跨表关联键、权限和支付条件。低风险规则通过回放、留出和变异验证后自动晋级，在后续 Codex 轮次提示回归。[证据格式与限制](docs/development-sessions.md#业务规则) · [配置和回滚](docs/development-sessions.md#自动-rsi) |
 | 工作树与资源隔离 | 为项目、产品和运行分配独立的 worktree、端口、会话与证据目录，结束时回收租约。 |
 | MCP 客户端接入 | 生成受管配置，并通过 stdio 启动 MCP server；支持分页读取和请求幂等。 |
 | H5 验证 | 连接受信浏览器扩展、会话提供方和测试 fixture，检查页面、网络、console、bridge、DOM、可访问标记与截图。 |
@@ -145,7 +145,7 @@ app-runtime-placeholder        原生 App 占位状态
 
 ## 当前范围
 
-Loopforge 0.2.5 已覆盖 CLI、MCP、资源管理、隔离验证、H5 浏览器闭环、微信开发者工具验收、修复编排和离线发布工具。当前仍有以下边界：
+Loopforge 0.2.6 已覆盖 CLI、MCP、资源管理、隔离验证、H5 浏览器闭环、微信开发者工具验收、自动 RSI 业务规则学习、修复编排和离线发布工具。当前仍有以下边界：
 
 - 原生 App 适配器保持占位实现。
 - 小程序验收范围限于已登录开发者工具的模拟器、游客页面和项目专用预热流程；不包含真机、上传、提审或发布。
@@ -159,8 +159,8 @@ Loopforge 0.2.5 已覆盖 CLI、MCP、资源管理、隔离验证、H5 浏览器
 仓库已配置 GitHub Actions。将版本号更新到新的 SemVer，提交并推送后，再推送对应的 `v*` 标签：
 
 ```bash
-git tag v0.2.5
-git push origin v0.2.5
+git tag v0.2.6
+git push origin v0.2.6
 ```
 
 该工作流会执行依赖安装、构建、类型检查、测试和标准 npm 打包，然后通过 npm Trusted Publishing 发布 `@kkbel/loopforge`。发布前需要在 npm 包设置中将 `kkbel/loopforge` 的 `publish.yml` 配置为 Trusted Publisher。

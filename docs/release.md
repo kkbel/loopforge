@@ -4,7 +4,8 @@ Loopforge ships as one local npm tarball. It contains the compiled entry
 points and types of every workspace package, their runtime dependencies,
 the CLI aliases `loopforge` and `harness-rsi`, presets, a package manifest,
 license, security contact and operator guides. It does not need a workspace
-checkout, a registry, an install script or a TypeScript compiler at runtime.
+checkout, a registry, an install script or a separate TypeScript installation.
+The CLI bundles TypeScript for static analysis of business rules.
 
 ## Build and validate
 

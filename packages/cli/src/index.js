@@ -8,7 +8,8 @@ const { ResourceManager, gitWorktreeIdentity } = require('@loopforge/resource-ma
 const { Orchestrator, classifyFailure } = require('@loopforge/orchestrator');
 const { Verifier, LivePolicyVerifier, sha256 } = require('@loopforge/verifier');
 const { analyzeSessions } = require('@loopforge/evolution-engine');
-const { evolve,afterSession,activeSmokes } = require('./evolve');
+const { evolve,afterSession,activeRules } = require('./evolve');
+const { checkBusiness } = require('./business-operator');
 const { applySmoke } = require('./session-operator');
 const { miniGate, validateBuilds } = require('./compile-gate');
 const { selectRunner, describeRunners } = require('./scenario-runners');
@@ -525,10 +526,12 @@ async function dispatch(command, options) {
 async function inspectTurn({paths,repoId,productId,runId,record}) {
   const checks = [];
   try {
-    for (const {candidateId,version,smoke} of await activeSmokes(paths,{repoId,productId})) {
+    const {smokes,contracts}=await activeRules(paths,{repoId,productId});
+    for (const {candidateId,version,smoke} of smokes) {
       const {matched,checked,issues} = applySmoke(smoke,record);
       if (matched) checks.push({candidateId,version,checked,issues});
     }
+    checks.push(...await checkBusiness(paths,record,contracts));
     if (!checks.length) return {};
     const run = await readRun(paths,runId);
     run.session.codex.checks = checks;
