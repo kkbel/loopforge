@@ -14,7 +14,8 @@ const sha = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 const { baseline, candidate } = read(join(__dirname,"inputs.json"));
 const root = fs.mkdtempSync(join(fs.realpathSync(tmpdir()),"loopforge-test-"));
 const tool = join(root,"tool");
-const installed = join(tool,"node_modules","loopforge");
+const packageRoot = destination => join(destination,"node_modules","@kkbel","loopforge");
+const installed = packageRoot(tool);
 const bin = name => join(tool,"node_modules",".bin",name);
 const checks = [];
 const directory = dir => { fs.mkdirSync(dir,{recursive:true}); return dir; };
@@ -31,7 +32,7 @@ function install(artifact,destination=tool) {
   assert.equal(sha(fs.readFileSync(file)),artifact.sha256,"tarball checksum");
   execute("npm",["install","--offline","--ignore-scripts","--no-audit","--no-fund","--no-save",file],
     destination,{env:{...env,npm_config_cache:join(destination,"npm-cache")}});
-  assert.deepEqual(read(join(destination,"node_modules","loopforge","manifest.json")),artifact.manifest);
+  assert.deepEqual(read(join(packageRoot(destination),"manifest.json")),artifact.manifest);
   for (const name of ["loopforge","harness-rsi"]) {
     assert.equal(execute(join(destination,"node_modules",".bin",name),["--version"],destination),`harness-rsi ${artifact.manifest.version}`);
   }
