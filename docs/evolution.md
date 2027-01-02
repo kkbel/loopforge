@@ -147,8 +147,33 @@ passes only these metrics into evaluation. Treat `behavior.operation` and
 `behavior.steps` as identifiers for operator-owned implementations, never as
 shell commands. Do not use a historical pass rate as the candidate's score.
 
-`evolve auto full` opts one repository and product into the built-in, metadata-only
-`moduleSmoke` operator. It evaluates and promotes low-risk rules under a scoped
+`evolve auto full` opts one repository and product into `moduleSmoke` (Git metadata)
+and `businessContract` (bounded, static JS/TS interpretation of named functions
+and literal tests). Business evidence comes from three distinct, sequential
+Codex sessions with the same target source digest and growing sets of literal
+`{input, expected}` examples. Only the first two snapshots teach the rule:
+
+- `scale` and `integerRange` model integer conversions and inclusive bounds.
+- `decision` uses a two-axis `matrix` for enum transitions such as order state
+  and event. Unseen combinations require consistent row or column evidence.
+  A `tree` can instead combine predicates such as identity equality, permission
+  membership, presence and an observed integer difference boundary for payment
+  decisions. These are local decisions, not a proof of reachability or settlement.
+- `sqlJoin` learns equality `groups` from matching tuples and isolated negative
+  controls. It replays candidate rows against the parsed inner-join predicates
+  of a restricted `Prisma.sql` query. A project's `relationalMatch` test adapter
+  supplies the assertion shape; the hook neither calls it nor opens a database.
+  The rule checks key matching, not aggregate values or SQL `NULL` semantics.
+
+The third snapshot must contribute a new example outside the generated probes.
+Structured rules require 1–8 new probes and three distinguishable mutations
+of the implementation, such as inverting branches or removing join predicates.
+Replay, held-out predictions and mutation detection must all pass within budget.
+The hook runs no project modules, test scripts or payment requests. Subsequent
+checks are advisory; a mismatch and an unavailable check have separate issue
+codes. See [evidence examples](development-sessions.md#业务规则). Business rules
+cannot be executed or authorized through the external operator interface.
+Loopforge evaluates and promotes low-risk rules under a scoped
 writer lock; a later Codex turn applies the active lineage before mining that
 turn. `auto on` retains the original proposal-only behavior. Neither mode can
 load external runners or promote high-risk changes automatically.

@@ -6,6 +6,7 @@ const {EvolutionEngine,hash} = require('@loopforge/evolution-engine');
 const {executeImprovement} = require('@loopforge/orchestrator');
 const {error,appendJournal} = require('./state');
 const {moduleSmoke,validSmoke} = require('./session-operator');
+const business = require('./business-operator');
 
 function autoFile(paths,scope) {
   return path.join(paths.stateRoot,'evolution',`sessions-${hash(scope)}.auto`);
@@ -39,11 +40,14 @@ async function setMode(paths,scope,mode) {
 
 // Only declarative rules from the live version and its ancestors are usable.
 // Never load an external operator, command or repository module from a hook.
-async function activeSmokes(paths,{repoId,productId}) {
+async function activeRules(paths,{repoId,productId}) {
   const sessionScope = {repoId,productId};
-  if (await autoMode(paths,sessionScope) !== 'full') return [];
+  if (await autoMode(paths,sessionScope) !== 'full') return {smokes:[],contracts:[]};
   const engine = new EvolutionEngine({stateRoot:paths.stateRoot,sessionScope});
-  return engine.activeSessionSmokes().filter(rule=>validSmoke(rule.smoke));
+  return {smokes:engine.activeSessionSmokes().filter(rule=>validSmoke(rule.smoke)),contracts:engine.activeBusinessRules()};
+}
+async function activeSmokes(paths,scope) {
+  return (await activeRules(paths,scope)).smokes;
 }
 
 async function automate(paths,sessionScope,engine,report) {
@@ -78,7 +82,7 @@ async function automate(paths,sessionScope,engine,report) {
 }
 
 // A failed evolution cycle must never change the original verification result.
-async function afterSession(paths,{repoId,productId,runId},services) {
+async function afterSession(paths,{repoId,productId,runId,record},services) {
   try {
     const sessionScope = {repoId,productId};
     if (await autoMode(paths,sessionScope) === 'off') return;
@@ -88,10 +92,43 @@ async function afterSession(paths,{repoId,productId,runId},services) {
       const mode = await autoMode(paths,sessionScope);
       if (mode === 'off') return;
       const engine = new EvolutionEngine({stateRoot:paths.stateRoot,sessionScope});
-      const {created,skipped} = engine.proposeSessions(report);
+      let {created,skipped} = engine.proposeSessions(report);
+      const contracts=[];
+      if (mode==='full' && record) {
+        try {
+          for (const task of await business.proposals(paths,sessionScope,record)) {
+            const preview=engine.proposeBusiness(task.behavior,{plan:true});
+            if (preview.reason && !(preview.reason==='existing' && engine.archive().some(c=>
+              c.candidateId===preview.candidateId && c.status==='proposed'))) {
+              skipped[preview.reason]++;
+              continue;
+            }
+            const built=await business.prepare(paths,task).catch(()=>({deferred:true,reason:'BUSINESS_MODEL_UNAVAILABLE'}));
+            if (built.deferred) {
+              skipped.deferred++;
+              await appendJournal(paths,{event:'evolve:business-deferred',runId,reason:built.reason,
+                target:task.behavior.target,exportName:task.behavior.exportName});
+              continue;
+            }
+            const result=engine.proposeBusiness(task.behavior);
+            created+=result.created;
+            contracts.push({candidateId:result.candidateId,built,behavior:task.behavior});
+          }
+        } catch {
+          await appendJournal(paths,{event:'evolve:business-failed',runId});
+        }
+      }
       await appendJournal(paths,{event:'evolve:propose',runId,created,skipped});
       if (mode === 'on') return {created,skipped};
       const automation = await automate(paths,sessionScope,engine,report);
+      for (const {candidateId,built,behavior} of contracts) {
+        try {
+          const {status,...detail}=await engine.evolveBusiness(candidateId,async ()=>built,behavior);
+          automation[status].push({candidateId,...detail});
+        } catch {
+          automation.deferred.push({candidateId,reason:'BUSINESS_EVALUATION_FAILED'});
+        }
+      }
       await appendJournal(paths,{event:'evolve:auto',runId,...automation});
       return {created,skipped,automation};
     });
@@ -234,6 +271,9 @@ async function evolve(paths,options,{analyze,namespace,operatorModule}) {
   }
   return withWriter(paths,sessionScope,async ()=>{
     if (subcommand === 'rollback') return {command,subcommand,result:scoped().rollback(candidateId)};
+    if (scoped().archive().some(c=>c.candidateId===candidateId && c.source==='business-analysis')) {
+      throw error('IMMUTABLE_EVOLUTION_VERSION');
+    }
     const config = operatorModule(paths).evaluation;
     const engine = scoped(config);
     const candidate = engine.archive().find(c=>c.candidateId === candidateId);
@@ -246,4 +286,4 @@ async function evolve(paths,options,{analyze,namespace,operatorModule}) {
   });
 }
 
-module.exports = {evolve,afterSession,activeSmokes};
+module.exports = {evolve,afterSession,activeSmokes,activeRules};

@@ -145,7 +145,7 @@ function insertRecent(records,item,capacity) {
 
 // Cross-checkout access is limited to this projection. Never return the
 // checkpoint, pending bindings, baseline, runner output or an absolute path.
-async function* history(paths, scope, options) {
+async function* history(paths, scope, options, includeBusiness=false) {
   const entries = options.run ? [{name:`${options.run}.json`}] : await fs.opendir(paths.runsRoot).catch(e=>{
     if (e.code === 'ENOENT') return [];
     throw e;
@@ -160,7 +160,9 @@ async function* history(paths, scope, options) {
     if (options.productId && options.productId !== run.productId) continue;
     if (options.session && options.session !== (run.session?.sessionId ?? id)) continue;
     if (options.scenario && options.scenario !== run.scenario) continue;
-    yield record(run);
+    const item=record(run);
+    if (includeBusiness) item.business=run.session?.business;
+    yield item;
   }
 }
 

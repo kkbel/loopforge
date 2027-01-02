@@ -2,6 +2,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const {taskFor} = require("./session-proposals");
+const {businessTask,matchesRule,verifiedGates} = require("./business-contract");
 
 const CANDIDATE_STATES = ["proposed", "evaluated", "promoted", "rejected", "rolled-back", "pruned"];
 const hash = (value) => crypto.createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
@@ -10,6 +11,7 @@ const id = (prefix) => `${prefix}-${crypto.randomUUID()}`;
 const failure = (code) => Object.assign(new Error(code), { code });
 const nonnegative = (value) => Number.isFinite(value) && value >= 0;
 const validPull = value => typeof value === "string" && /^https:\/\/[^\s@?#]+\/pulls?\/[1-9]\d*$/.test(value);
+const protectedTarget = behavior => /verifier|baseline[_-]?test|hidden[_-]?holdout|gc[_-]?(?:guard|safety)|permission|credential|production[_-]?access/i.test(JSON.stringify(behavior));
 
 function budgetFailure(metrics, budget) {
   if (![budget.minQuality, budget.maxCost, budget.maxResource].every(nonnegative)) return "BUDGET_NOT_CONFIGURED";
@@ -136,6 +138,11 @@ class EvolutionEngine {
   }
 
   propose(input = {}) {
+    if (input.source === "business-analysis") throw failure("INVALID_EVOLUTION_PROPOSAL");
+    return this.#propose(input);
+  }
+
+  #propose(input) {
     if (this.#candidates.size >= this.budget.maxCandidates) throw failure("EVOLUTION_CANDIDATE_QUOTA_EXCEEDED");
     const candidate = this._prepare(input);
     this.#candidates.set(candidate.candidateId, candidate);
@@ -147,7 +154,7 @@ class EvolutionEngine {
     const candidateId = input.candidateId || id("candidate");
     if (this.#candidates.has(candidateId)) throw failure("EVOLUTION_CANDIDATE_EXISTS");
     const behavior = structuredClone(input.behavior || input.change || {});
-    if (/verifier|baseline[_-]?test|hidden[_-]?holdout|gc[_-]?(?:guard|safety)|permission|credential|production[_-]?access/i.test(JSON.stringify(behavior))) {
+    if (protectedTarget(behavior)) {
       throw failure("PROTECTED_EVOLUTION_TARGET");
     }
     const candidate = {
@@ -198,13 +205,49 @@ class EvolutionEngine {
     return {plan,created:plan ? 0 : pending.size,skipped,candidates:structuredClone([...pending.values()])};
   }
 
+  proposeBusiness(behavior,{plan=false}={}) {
+    if (!this.sessionScope) throw failure("INVALID_SESSION_SCOPE");
+    const task = businessTask(behavior,this.sessionScope);
+    if (!task) return {created:0,reason:"invalid"};
+    const candidateId = sessionTaskId(this.sessionScope,task.signal);
+    const skip = reason => ({created:0,candidateId,reason});
+    if (this.#candidates.has(candidateId)) return skip("existing");
+    if (this.#candidates.size >= this.budget.maxCandidates) return skip("quota");
+    if (protectedTarget(task.behavior)) return skip("protected");
+    if (plan) return {created:0,candidateId};
+    const candidate = this._prepare({candidateId,source:"business-analysis",behavior:task.behavior});
+    this.#candidates.set(candidateId,candidate);
+    try { this._persist(); }
+    catch (e) { this.#candidates.delete(candidateId); throw e; }
+    return {created:1,candidateId};
+  }
+
+  async evolveBusiness(candidateId,build,latest) {
+    const current = this.#candidates.get(candidateId);
+    const original = businessTask(current?.behavior,this.sessionScope);
+    // A previously deferred proposal can be retried with a newer independent
+    // evidence set; bind the exact set used by the evaluator to the version.
+    const task = latest === undefined ? original : businessTask(latest,this.sessionScope);
+    if (!original || !task || current.source !== "business-analysis" ||
+        sessionTaskId(this.sessionScope,original.signal) !== candidateId || hash(original.behavior) !== current.digest ||
+        protectedTarget(original.behavior) || protectedTarget(task.behavior)) throw failure("IMMUTABLE_EVOLUTION_VERSION");
+    return this.#evolveAutomatic(candidateId,task,"rule",build);
+  }
+
   // Only untouched, declarative session tasks can be rebuilt on a new
   // parent. Existing patches, executed tasks and operator decisions stay put.
   async evolveSessionSmoke(candidateId,group,build) {
-    const current = this.#candidates.get(candidateId);
     const task = this.sessionScope && taskFor(group,this.sessionScope.productId);
-    if (task?.behavior.operation !== "moduleSmoke" || sessionTaskId(this.sessionScope,task.signal) !== candidateId ||
-        current?.source !== "session-analysis" || current.status !== "proposed" || current.evaluations.length ||
+    if (task?.behavior.operation !== "moduleSmoke" || this.#candidates.get(candidateId)?.source !== "session-analysis") {
+      throw failure("IMMUTABLE_EVOLUTION_VERSION");
+    }
+    return this.#evolveAutomatic(candidateId,task,"smoke",build);
+  }
+
+  async #evolveAutomatic(candidateId,task,field,build) {
+    const current = this.#candidates.get(candidateId);
+    if (sessionTaskId(this.sessionScope,task.signal) !== candidateId ||
+        current.status !== "proposed" || current.evaluations.length ||
         current.executions?.length || current.behavior.patch || current.behavior.smoke ||
         this.#evaluating.has(candidateId) || this.#promoting.has(candidateId)) throw failure("IMMUTABLE_EVOLUTION_VERSION");
     const defer = reason => ({status:"deferred",reason});
@@ -217,17 +260,23 @@ class EvolutionEngine {
       const proposal = {...current,parentVersion,behavior:task.behavior,digest:hash(task.behavior)};
       const built = await build(structuredClone(proposal));
       if (built.deferred) return defer(built.reason);
-      const behavior = {...task.behavior,smoke:built.behavior};
+      if (field === "rule" && !matchesRule(task.behavior,built.behavior)) throw failure("INVALID_BUSINESS_RULE");
+      const behavior = {...task.behavior,[field]:built.behavior};
       if (this._riskFor(behavior) !== "low") return defer("REVIEW_REQUIRED");
       // Run every gate and promotion in one live engine. Persist the final
       // state atomically so a killed hook cannot strand an evaluated task
       // or turn an archived evaluation into authority to promote.
-      const trial = new EvolutionEngine({...built.evaluation,stateRoot:undefined,promotionGate:{}});
+      const trial = new EvolutionEngine({...built.evaluation,stateRoot:undefined,sessionScope:undefined,promotionGate:{}});
       trial.activeVersion = parentVersion;
-      const bound = trial.propose({candidateId,source:current.source,behavior});
+      const bound = trial.#propose({candidateId,source:current.source,behavior});
       const metrics = await built.evaluation.measure(bound);
       const {candidate,result} = await trial.evaluate(candidateId,{metrics});
       const updated = result.passed ? await trial.promote(candidateId) : candidate;
+      if (field === "rule" && result.passed) {
+        // Bind the promotion to its exact contract and all three gate reports.
+        // A generic evaluation or status change is never a business receipt.
+        Object.assign(trial.history.at(-1),{digest:updated.digest,parentVersion,evaluationDigest:hash(result)});
+      }
       if (this.activeVersion !== parentVersion || this.#candidates.get(candidateId) !== current) {
         throw failure("EVOLUTION_STALE_BASE");
       }
@@ -248,20 +297,47 @@ class EvolutionEngine {
     } finally { this.#evaluating.delete(candidateId); }
   }
 
-  activeSessionSmokes() {
-    if (!this.sessionScope) return [];
+  *#activePromotions() {
+    if (!this.sessionScope) return;
     const promoted = new Map();
     for (const item of this.#candidates.values()) {
       if (item.status !== "promoted") continue;
       if (!item.version || promoted.has(item.version)) throw failure("EVOLUTION_ARCHIVE_INVALID");
       promoted.set(item.version,item);
     }
-    const active = [];
     for (let version = this.activeVersion; version;) {
       const item = promoted.get(version);
       if (!item) throw failure("EVOLUTION_ARCHIVE_INVALID");
       promoted.delete(version); // cycles and missing parents fail closed
-      const {candidateId,behavior} = item;
+      yield item;
+      version = item.parentVersion;
+    }
+  }
+
+  activeBusinessRules() {
+    const active = [];
+    for (const item of this.#activePromotions()) {
+      if (item.source !== "business-analysis") continue;
+      const {candidateId,version,parentVersion,behavior,digest} = item;
+      const task = businessTask(behavior,this.sessionScope);
+      const result = item.evaluations.at(-1);
+      if (!task || sessionTaskId(this.sessionScope,task.signal) !== candidateId ||
+          !matchesRule(task.behavior,behavior.rule) || hash({...task.behavior,rule:behavior.rule}) !== digest ||
+          item.risk !== "low" || this._riskFor(behavior) !== "low" || protectedTarget(behavior) ||
+          item.executions?.length || item.evaluations.length !== 1 || !verifiedGates(result) ||
+          !this.history.some(h=>h.type === "promote" && h.version === version && h.candidateId === candidateId &&
+            h.parentVersion === parentVersion && h.digest === digest && h.evaluationDigest === hash(result))) {
+        throw failure("EVOLUTION_ARCHIVE_INVALID");
+      }
+      active.push({candidateId,version,rule:structuredClone(behavior.rule)});
+    }
+    return active;
+  }
+
+  activeSessionSmokes() {
+    const active = [];
+    for (const item of this.#activePromotions()) {
+      const {candidateId,behavior,version} = item;
       if (item.source === "session-analysis" && item.risk === "low" && this._riskFor(behavior) === "low" &&
           behavior.operation === "moduleSmoke" && !behavior.patch && behavior.smoke) {
         const {kind,productId,module} = behavior;
@@ -274,7 +350,6 @@ class EvolutionEngine {
         }
         active.push({candidateId,version,smoke:structuredClone(behavior.smoke)});
       }
-      version = item.parentVersion;
     }
     return active;
   }
@@ -347,6 +422,7 @@ class EvolutionEngine {
   async evaluate(candidateId, input = {}) {
     const candidate = this.#candidates.get(candidateId);
     if (!candidate) throw failure("EVOLUTION_CANDIDATE_NOT_FOUND");
+    if (this.sessionScope && candidate.source === "business-analysis") throw failure("IMMUTABLE_EVOLUTION_VERSION");
     if (["promoted","rolled-back"].includes(candidate.status)) throw failure("IMMUTABLE_EVOLUTION_VERSION");
     if (this.#evaluating.has(candidateId) || this.#promoting.has(candidateId)) throw failure("EVOLUTION_EVALUATION_IN_PROGRESS");
     this.#evaluating.add(candidateId);
